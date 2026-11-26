@@ -1,15 +1,41 @@
 # CloudLoom
-Independent integration layer for SynthoSec and CloudGuardian. Local-first, synthetic test data only by default.
 
-## Setup
-1. Obtain permission to reuse CloudGuardian and fork it. No upstream code is copied here.
-2. Run SynthoSec and CloudGuardian separately using their documented Docker configurations. Configure distinct host ports and a Kafka listener reachable from your host.
-3. Install Python 3.11+ and run `python -m pip install -r requirements.txt`.
-4. Copy .env.example to .env and configure local endpoints. Set the SynthoSec API key if required.
-5. Run `python -m unittest discover -s tests`.
-6. Generate an AWS dataset in SynthoSec, then run `python -m integration.publish DATASET_ID` for a dry run. Add `--publish` to send to the local test Kafka topic. Set KAFKA_TOPIC to the CloudGuardian test consumer's topic only after confirming isolation.
+CloudLoom joins **SynthoSec synthetic cloud telemetry** with the **CloudGuardian** detection pipeline. It is an integration workspace, not a fork that copies either source tree.
 
-The adapter validates AWS-shaped records, preserves native fields, attaches synthetic provenance, and writes JSONL locally. Kafka delivery is acknowledged; retries may duplicate records, so consumer deduplication is required. Never connect synthetic data to production monitoring.
+## Repositories
 
-## Remaining integration
-CloudGuardian fork access and permission are not yet verified. Its normalizer and storage must preserve metadata and isolate test events. AWS collection requires approved account access and role-based credentials. XDR delivery requires receiving-team schema and authentication specifications. No cloud resources are provisioned.
+- [SynthoSec](https://github.com/riagupta240619/Synthetic-Log-generator)
+- [CloudGuardian fork](https://github.com/riagupta240619/Cloud_Gaurdian)
+
+## Local setup (Windows PowerShell)
+
+```powershell
+git clone https://github.com/riagupta240619/CloudLoom.git
+cd CloudLoom
+powershell -ExecutionPolicy Bypass -File scripts/connect-repos.ps1
+powershell -ExecutionPolicy Bypass -File scripts/bootstrap.ps1
+```
+
+Then launch SynthoSec, Kafka, OpenSearch, and CloudGuardian using their existing project instructions. Both FastAPI servers must have separate host ports. Configure CloudLoom's `.env` with the SynthoSec backend URL and Kafka bootstrap address. For a local, isolated CloudGuardian environment, set `KAFKA_TOPIC=cloud_logs`; the template defaults to `cloudloom_test` intentionally to prevent accidental injection into other environments.
+
+To fetch and validate an existing AWS-shaped SynthoSec dataset:
+
+```powershell
+python -m integration.publish YOUR_DATASET_ID
+```
+
+The default command is a **dry run**, writing `output/synthetic.jsonl`. After confirming a local test Kafka broker and the intended topic:
+
+```powershell
+python -m integration.publish YOUR_DATASET_ID --publish
+```
+
+See [detailed local setup](docs/LOCAL_INTEGRATION.md) for service-specific configuration and verification.
+
+## Current status
+
+- Implemented: dataset fetch, AWS-shaped event validation, synthetic provenance labeling, JSONL output, Kafka producer with delivery callbacks, contract tests, local setup scripts.
+- Not yet verified: running both systems together, Kafka end-to-end delivery, OpenSearch persistence, dashboard provenance filtering.
+- Pending: CloudGuardian fork modifications to persist provenance; secure AWS collection, XDR delivery and deployment.
+
+No AWS infrastructure is deployed or charged. Do not send synthetic test records to production monitoring. CloudGuardian fork has no visible LICENSE file; confirm authorization from its original author before redistributing or deploying it beyond permitted uses.
