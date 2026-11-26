@@ -1,7 +1,1578 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>CloudLoom</title><style>
-*{box-sizing:border-box}body{margin:0;background:#101827;color:#e8eef7;font:16px system-ui}main{max-width:1100px;margin:auto;padding:32px}h1{font-size:42px;margin:0}p{color:#aebed3}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:14px}.panel{background:#192638;border:1px solid #34455d;border-radius:14px;padding:20px;margin:16px 0}strong{display:block;font-size:30px}button,a,select,input{font:inherit;padding:10px;border-radius:8px}button,a{background:#b7e8df;color:#102b2a;border:0;text-decoration:none;cursor:pointer}select,input{background:#101827;color:white;border:1px solid #68778c}table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:12px;border-bottom:1px solid #34455d}.scroll{overflow:auto}label{display:inline-block;margin:6px}small{color:#aebed3}</style><main><small>LOCAL SECURITY LAB · SYNTHETIC DATA ONLY</small><h1>CloudLoom</h1><p>Generate, inspect and export cloud audit telemetry.</p><section class="grid"><div class="panel">Events<strong id="total">0</strong></div><div class="panel">Needs review<strong id="review">0</strong></div><div class="panel">Informational<strong id="informational">0</strong></div></section><section class="panel"><h2>Generate dataset</h2><form id="form"><label>Scenario <select id="scenario"><option value="routine">Routine audit</option><option value="denied">Denied request fixture</option></select></label><label>Count <input id="count" type="number" min="1" max="1000" value="20" required></label><button>Generate</button></form><p id="message" role="status"></p><a href="/api/export">Export JSONL</a></section><section class="panel"><h2>Recent events</h2><div class="scroll"><table><thead><tr><th>Time</th><th>Action</th><th>Source</th><th>Status</th></tr></thead><tbody id="rows"></tbody></table></div></section></main><script>
-const el=id=>document.getElementById(id);
-async function request(url, options){const r=await fetch(url,options);if(!r.ok)throw Error('Request failed: '+r.status);return r.json();}
-async function refresh(){const [stats,events]=await Promise.all([request('/api/stats'),request('/api/events')]);for(const k of Object.keys(stats))el(k).textContent=stats[k];el('rows').replaceChildren();for(const item of events){const tr=document.createElement('tr');for(const val of [item.event.eventTime,item.event.eventName,'Synthetic',item.status]){const td=document.createElement('td');td.textContent=val;tr.append(td)}el('rows').append(tr)}}
-el('form').addEventListener('submit',async e=>{e.preventDefault();const b=e.target.querySelector('button');b.disabled=true;try{const result=await request('/api/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({count:Number(el('count').value),scenario:el('scenario').value})});el('message').textContent='Created '+result.count+' events.';await refresh()}catch(e){el('message').textContent=e.message}finally{b.disabled=false}});refresh().catch(e=>el('message').textContent=e.message);
-</script></html>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CloudLoom · Security Telemetry Lab</title>
+  <style>
+    :root {
+      --bg-base: #0a0f1d;
+      --bg-surface: #111827;
+      --bg-card: #182234;
+      --bg-card-hover: #1f2d45;
+      --border-color: #27354f;
+      --border-subtle: #1e293b;
+      
+      --text-main: #f1f5f9;
+      --text-muted: #94a3b8;
+      --text-dim: #64748b;
+      
+      --accent: #0ea5e9;
+      --accent-hover: #38bdf8;
+      --accent-glow: rgba(14, 165, 233, 0.15);
+      
+      --emerald: #10b981;
+      --emerald-bg: rgba(16, 185, 129, 0.12);
+      --emerald-border: rgba(16, 185, 129, 0.25);
+      
+      --rose: #f43f5e;
+      --rose-bg: rgba(244, 63, 94, 0.12);
+      --rose-border: rgba(244, 63, 94, 0.25);
+      
+      --amber: #f59e0b;
+      --amber-bg: rgba(245, 158, 11, 0.12);
+      --amber-border: rgba(245, 158, 11, 0.25);
+      
+      --radius-sm: 6px;
+      --radius-md: 10px;
+      --radius-lg: 16px;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      background-color: var(--bg-base);
+      color: var(--text-main);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* Top Navbar */
+    .header {
+      background: rgba(17, 24, 39, 0.85);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border-color);
+      position: sticky;
+      top: 0;
+      z-index: 40;
+    }
+    .header-inner {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 14px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .brand-wrap {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .brand-icon {
+      width: 36px;
+      height: 36px;
+      background: linear-gradient(135deg, #0284c7 0%, #06b6d4 100%);
+      border-radius: var(--radius-md);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 0 16px rgba(14, 165, 233, 0.35);
+      color: #fff;
+    }
+    .brand-title {
+      font-size: 18px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: #fff;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .tag-badge {
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      padding: 2px 7px;
+      border-radius: 9999px;
+      background: var(--border-color);
+      color: var(--text-muted);
+    }
+    .health-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--emerald);
+      background: var(--emerald-bg);
+      border: 1px solid var(--emerald-border);
+      padding: 4px 10px;
+      border-radius: 9999px;
+    }
+    .pulse-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--emerald);
+      box-shadow: 0 0 8px var(--emerald);
+      animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.4; transform: scale(0.85); }
+    }
+
+    .nav-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    /* Layout Container */
+    main {
+      max-width: 1280px;
+      width: 100%;
+      margin: 0 auto;
+      padding: 24px;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 24px;
+    }
+
+    /* Button styles */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      padding: 8px 14px;
+      border-radius: var(--radius-sm);
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      text-decoration: none;
+      line-height: 1;
+      white-space: nowrap;
+    }
+    .btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+    .btn-primary {
+      background: var(--accent);
+      color: #fff;
+      box-shadow: 0 2px 8px rgba(14, 165, 233, 0.3);
+    }
+    .btn-primary:hover:not(:disabled) {
+      background: var(--accent-hover);
+      box-shadow: 0 4px 12px rgba(14, 165, 233, 0.45);
+    }
+    .btn-secondary {
+      background: var(--bg-card);
+      color: var(--text-main);
+      border-color: var(--border-color);
+    }
+    .btn-secondary:hover:not(:disabled) {
+      background: var(--bg-card-hover);
+      border-color: var(--text-dim);
+    }
+    .btn-danger {
+      background: var(--rose-bg);
+      color: #fda4af;
+      border-color: var(--rose-border);
+    }
+    .btn-danger:hover:not(:disabled) {
+      background: rgba(244, 63, 94, 0.2);
+      border-color: var(--rose);
+      color: #fff;
+    }
+    .btn-icon {
+      padding: 8px;
+      border-radius: var(--radius-sm);
+    }
+
+    /* Metric Panels */
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 16px;
+    }
+    .metric-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-color);
+      border-radius: var(--radius-md);
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      position: relative;
+      overflow: hidden;
+      transition: border-color 0.2s, transform 0.2s;
+    }
+    .metric-card:hover {
+      border-color: #3b4d6b;
+      transform: translateY(-1px);
+    }
+    .metric-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      color: var(--text-muted);
+      font-size: 13px;
+      font-weight: 500;
+    }
+    .metric-icon-wrap {
+      width: 32px;
+      height: 32px;
+      border-radius: var(--radius-sm);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .icon-total { background: rgba(14, 165, 233, 0.15); color: var(--accent); }
+    .icon-review { background: var(--rose-bg); color: var(--rose); }
+    .icon-info { background: var(--emerald-bg); color: var(--emerald); }
+
+    .metric-value {
+      font-size: 32px;
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      color: #fff;
+      font-variant-numeric: tabular-nums;
+    }
+    .metric-sub {
+      font-size: 12px;
+      color: var(--text-dim);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    /* Distribution Bar */
+    .distribution-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-color);
+      border-radius: var(--radius-md);
+      padding: 16px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .distribution-label-bar {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+    .distribution-bar {
+      height: 8px;
+      border-radius: 9999px;
+      background: #1e293b;
+      display: flex;
+      overflow: hidden;
+      gap: 2px;
+    }
+    .distribution-seg-info {
+      background: var(--emerald);
+      height: 100%;
+      transition: width 0.3s ease;
+    }
+    .distribution-seg-review {
+      background: var(--rose);
+      height: 100%;
+      transition: width 0.3s ease;
+    }
+
+    /* Generator Panel */
+    .generator-panel {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-color);
+      border-radius: var(--radius-lg);
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+    .panel-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    .panel-title {
+      font-size: 16px;
+      font-weight: 700;
+      color: #fff;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .panel-desc {
+      font-size: 13px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    .generator-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 20px;
+      align-items: end;
+    }
+
+    .control-group {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .control-label {
+      font-size: 12px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+    }
+
+    /* Scenario radio cards */
+    .scenario-cards {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+    .scenario-card {
+      border: 1px solid var(--border-color);
+      background: var(--bg-card);
+      border-radius: var(--radius-md);
+      padding: 12px;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      transition: all 0.15s ease;
+      position: relative;
+    }
+    .scenario-card:hover {
+      border-color: #3b4d6b;
+      background: var(--bg-card-hover);
+    }
+    .scenario-card.active {
+      border-color: var(--accent);
+      background: rgba(14, 165, 233, 0.08);
+      box-shadow: 0 0 0 1px var(--accent);
+    }
+    .scenario-card input[type="radio"] {
+      position: absolute;
+      opacity: 0;
+      pointer-events: none;
+    }
+    .scenario-name {
+      font-size: 13px;
+      font-weight: 600;
+      color: #fff;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .scenario-desc {
+      font-size: 11px;
+      color: var(--text-dim);
+      line-height: 1.3;
+    }
+
+    /* Count Presets */
+    .count-input-row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    .input-field {
+      background: var(--bg-card);
+      border: 1px solid var(--border-color);
+      color: #fff;
+      font-size: 14px;
+      font-weight: 600;
+      padding: 10px 14px;
+      border-radius: var(--radius-sm);
+      width: 90px;
+      transition: border-color 0.15s;
+    }
+    .input-field:focus {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px var(--accent-glow);
+    }
+    .pill-group {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .pill-btn {
+      background: var(--bg-card);
+      border: 1px solid var(--border-color);
+      color: var(--text-muted);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 8px 12px;
+      border-radius: var(--radius-sm);
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .pill-btn:hover {
+      background: var(--bg-card-hover);
+      color: #fff;
+      border-color: var(--text-dim);
+    }
+
+    /* Feedback Banner */
+    .alert-banner {
+      background: rgba(14, 165, 233, 0.1);
+      border: 1px solid rgba(14, 165, 233, 0.25);
+      border-radius: var(--radius-md);
+      padding: 10px 14px;
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 13px;
+      color: #e0f2fe;
+    }
+    .alert-banner.active {
+      display: flex;
+    }
+
+    /* Telemetry Table Panel */
+    .events-panel {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-color);
+      border-radius: var(--radius-lg);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .table-toolbar {
+      padding: 16px 20px;
+      border-bottom: 1px solid var(--border-color);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+    }
+    .filter-tabs {
+      display: flex;
+      background: var(--bg-card);
+      border: 1px solid var(--border-color);
+      border-radius: var(--radius-sm);
+      padding: 2px;
+    }
+    .tab-btn {
+      background: transparent;
+      border: 0;
+      color: var(--text-muted);
+      font-size: 13px;
+      font-weight: 600;
+      padding: 6px 14px;
+      border-radius: 4px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      transition: all 0.15s;
+    }
+    .tab-btn:hover {
+      color: #fff;
+    }
+    .tab-btn.active {
+      background: var(--accent);
+      color: #fff;
+    }
+    .tab-count {
+      font-size: 11px;
+      padding: 1px 6px;
+      border-radius: 9999px;
+      background: rgba(0,0,0,0.25);
+    }
+
+    .search-box {
+      position: relative;
+      min-width: 260px;
+    }
+    .search-input {
+      width: 100%;
+      background: var(--bg-card);
+      border: 1px solid var(--border-color);
+      color: #fff;
+      font-size: 13px;
+      padding: 8px 12px 8px 34px;
+      border-radius: var(--radius-sm);
+      transition: border-color 0.15s;
+    }
+    .search-input:focus {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px var(--accent-glow);
+    }
+    .search-icon {
+      position: absolute;
+      left: 10px;
+      top: 50%;
+      transform: translateY(-50%);
+      color: var(--text-dim);
+      pointer-events: none;
+    }
+
+    /* Table */
+    .table-responsive {
+      overflow-x: auto;
+      max-height: 600px;
+      position: relative;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      text-align: left;
+      font-size: 13px;
+    }
+    thead {
+      background: #0d1525;
+      position: sticky;
+      top: 0;
+      z-index: 10;
+      border-bottom: 1px solid var(--border-color);
+    }
+    th {
+      padding: 12px 16px;
+      font-weight: 600;
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      white-space: nowrap;
+    }
+    tbody tr {
+      border-bottom: 1px solid var(--border-subtle);
+      transition: background 0.1s;
+      cursor: pointer;
+    }
+    tbody tr:hover {
+      background: rgba(255, 255, 255, 0.03);
+    }
+    td {
+      padding: 12px 16px;
+      color: var(--text-main);
+      white-space: nowrap;
+      vertical-align: middle;
+    }
+
+    /* Status Badges */
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 8px;
+      border-radius: var(--radius-sm);
+      font-size: 12px;
+      font-weight: 600;
+      line-height: 1;
+    }
+    .badge-review {
+      background: var(--rose-bg);
+      color: #fb7185;
+      border: 1px solid var(--rose-border);
+    }
+    .badge-info {
+      background: var(--emerald-bg);
+      color: #34d399;
+      border: 1px solid var(--emerald-border);
+    }
+    .action-badge {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      background: #1e293b;
+      color: #38bdf8;
+      padding: 2px 6px;
+      border-radius: 4px;
+      border: 1px solid #334155;
+    }
+    .error-badge {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      background: rgba(244, 63, 94, 0.15);
+      color: #f43f5e;
+      padding: 2px 6px;
+      border-radius: 4px;
+      border: 1px solid rgba(244, 63, 94, 0.3);
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .mono-cell {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: #cbd5e1;
+    }
+    .dim-cell {
+      color: var(--text-dim);
+      font-size: 12px;
+    }
+
+    /* Empty State */
+    .empty-state {
+      padding: 64px 20px;
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+    }
+    .empty-icon {
+      width: 48px;
+      height: 48px;
+      border-radius: 50%;
+      background: var(--bg-card);
+      border: 1px solid var(--border-color);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--text-dim);
+    }
+    .empty-title {
+      font-size: 16px;
+      font-weight: 600;
+      color: #fff;
+    }
+    .empty-desc {
+      font-size: 13px;
+      color: var(--text-muted);
+      max-width: 380px;
+    }
+
+    /* Modal / Drawer */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.7);
+      backdrop-filter: blur(4px);
+      z-index: 50;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .modal-backdrop.open {
+      display: flex;
+    }
+    .modal-window {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-color);
+      border-radius: var(--radius-lg);
+      width: 100%;
+      max-width: 760px;
+      max-height: 90vh;
+      display: flex;
+      flex-direction: column;
+      box-shadow: 0 24px 48px rgba(0, 0, 0, 0.5);
+      animation: modalIn 0.15s ease-out;
+    }
+    @keyframes modalIn {
+      from { opacity: 0; transform: scale(0.96); }
+      to { opacity: 1; transform: scale(1); }
+    }
+    .modal-header {
+      padding: 18px 24px;
+      border-bottom: 1px solid var(--border-color);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .modal-title {
+      font-size: 16px;
+      font-weight: 700;
+      color: #fff;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .modal-body {
+      padding: 24px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+    .inspector-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 12px;
+      background: var(--bg-card);
+      border: 1px solid var(--border-color);
+      border-radius: var(--radius-md);
+      padding: 16px;
+    }
+    .inspector-item {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .inspector-label {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-dim);
+      font-weight: 600;
+    }
+    .inspector-val {
+      font-size: 13px;
+      color: #fff;
+      word-break: break-all;
+    }
+    .json-code-box {
+      background: #090e18;
+      border: 1px solid var(--border-color);
+      border-radius: var(--radius-md);
+      padding: 14px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: #cbd5e1;
+      overflow-x: auto;
+      max-height: 300px;
+      line-height: 1.45;
+      white-space: pre-wrap;
+    }
+    .modal-footer {
+      padding: 16px 24px;
+      border-top: 1px solid var(--border-color);
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 10px;
+      background: #0d1525;
+      border-bottom-left-radius: var(--radius-lg);
+      border-bottom-right-radius: var(--radius-lg);
+    }
+
+    /* Confirmation Modal */
+    .confirm-modal {
+      max-width: 440px;
+    }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      bottom: 24px;
+      right: 24px;
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: var(--radius-md);
+      padding: 12px 18px;
+      font-size: 13px;
+      color: #fff;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      box-shadow: 0 10px 25px rgba(0, 0, 0, 0.4);
+      z-index: 100;
+      transform: translateY(100px);
+      opacity: 0;
+      transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .toast.show {
+      transform: translateY(0);
+      opacity: 1;
+    }
+
+    /* Spinner */
+    .spinner {
+      width: 14px;
+      height: 14px;
+      border: 2px solid rgba(255,255,255,0.3);
+      border-top-color: #fff;
+      border-radius: 50%;
+      animation: spin 0.6s linear infinite;
+      display: inline-block;
+    }
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Top Navigation Header -->
+  <header class="header">
+    <div class="header-inner">
+      <div class="brand-wrap">
+        <div class="brand-icon">
+          <!-- Shield Radar Icon -->
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            <path d="m9 12 2 2 4-4"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">
+            CloudLoom
+            <span class="tag-badge">Local Telemetry Lab</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="nav-actions">
+        <div class="health-pill" id="healthPill" title="Air-gapped synthetic engine online">
+          <span class="pulse-dot"></span>
+          <span>Online</span>
+        </div>
+        
+        <button id="refreshBtn" class="btn btn-secondary" title="Reload live events">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/>
+            <path d="M21 3v5h-5"/>
+            <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/>
+            <path d="M8 16H3v5"/>
+          </svg>
+          Refresh
+        </button>
+
+        <a href="/api/export" class="btn btn-secondary" title="Export all events as JSONL">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="7 10 12 15 17 10"/>
+            <line x1="12" y1="15" x2="12" y2="3"/>
+          </svg>
+          Export JSONL
+        </a>
+
+        <button id="clearBtn" class="btn btn-danger" title="Clear recorded events">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 6h18"/>
+            <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/>
+            <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>
+          </svg>
+          Clear
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Content Layout -->
+  <main>
+
+    <!-- Overview Metrics Cards -->
+    <section class="metrics-grid">
+      <!-- Total Events -->
+      <div class="metric-card">
+        <div class="metric-header">
+          <span>Total Telemetry Records</span>
+          <div class="metric-icon-wrap icon-total">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="2" y="3" width="20" height="14" rx="2" ry="2"/>
+              <line x1="8" y1="21" x2="16" y2="21"/>
+              <line x1="12" y1="17" x2="12" y2="21"/>
+            </svg>
+          </div>
+        </div>
+        <div class="metric-value" id="total">0</div>
+        <div class="metric-sub">
+          <span>Synthetic AWS CloudTrail events</span>
+          <span id="rateLabel">100% Mock</span>
+        </div>
+      </div>
+
+      <!-- Needs Review -->
+      <div class="metric-card">
+        <div class="metric-header">
+          <span>Needs Review (Anomalies)</span>
+          <div class="metric-icon-wrap icon-review">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+              <line x1="12" y1="9" x2="12" y2="13"/>
+              <line x1="12" y1="17" x2="12.01" y2="17"/>
+            </svg>
+          </div>
+        </div>
+        <div class="metric-value" id="review" style="color: #fb7185;">0</div>
+        <div class="metric-sub">
+          <span>Security exceptions & denied requests</span>
+          <span id="reviewPct">0%</span>
+        </div>
+      </div>
+
+      <!-- Informational -->
+      <div class="metric-card">
+        <div class="metric-header">
+          <span>Informational (Baseline)</span>
+          <div class="metric-icon-wrap icon-info">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/>
+              <polyline points="22 4 12 14.01 9 11.01"/>
+            </svg>
+          </div>
+        </div>
+        <div class="metric-value" id="informational" style="color: #34d399;">0</div>
+        <div class="metric-sub">
+          <span>Routine benign operations</span>
+          <span id="infoPct">0%</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Visual Distribution Bar -->
+    <div class="distribution-card">
+      <div class="distribution-label-bar">
+        <span>Classification Distribution</span>
+        <span id="distributionSummary">0 Informational / 0 Review</span>
+      </div>
+      <div class="distribution-bar">
+        <div class="distribution-seg-info" id="distBarInfo" style="width: 50%;"></div>
+        <div class="distribution-seg-review" id="distBarReview" style="width: 50%;"></div>
+      </div>
+    </div>
+
+    <!-- Generator Panel -->
+    <section class="generator-panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/>
+              <polyline points="3.27 6.96 12 12.01 20.73 6.96"/>
+              <line x1="12" y1="22.08" x2="12" y2="12"/>
+            </svg>
+            Generate Synthetic Telemetry
+          </h2>
+          <p class="panel-desc">Create synthetic IAM audit trails to simulate routine baseline operations or unauthorized access anomalies.</p>
+        </div>
+      </div>
+
+      <form id="generateForm">
+        <div class="generator-grid">
+          <!-- Scenario Select -->
+          <div class="control-group">
+            <label class="control-label">Scenario Model</label>
+            <div class="scenario-cards">
+              <label class="scenario-card active" id="cardRoutine">
+                <input type="radio" name="scenario" value="routine" checked>
+                <div class="scenario-name">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#10b981" stroke-width="2">
+                    <circle cx="12" cy="12" r="10"/>
+                    <path d="m9 12 2 2 4-4"/>
+                  </svg>
+                  Routine Audit
+                </div>
+                <div class="scenario-desc">Normal benign IAM operations (GetUser, Status 200)</div>
+              </label>
+
+              <label class="scenario-card" id="cardDenied">
+                <input type="radio" name="scenario" value="denied">
+                <div class="scenario-name">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#f43f5e" stroke-width="2">
+                    <circle cx="12" cy="12" r="10"/>
+                    <line x1="15" y1="9" x2="9" y2="15"/>
+                    <line x1="9" y1="9" x2="15" y2="15"/>
+                  </svg>
+                  Denied Request
+                </div>
+                <div class="scenario-desc">Simulated access denial (ErrorCode: AccessDenied)</div>
+              </label>
+            </div>
+          </div>
+
+          <!-- Count selector with presets -->
+          <div class="control-group">
+            <label class="control-label" for="countInput">Event Count (1 - 1000)</label>
+            <div class="count-input-row">
+              <input id="countInput" type="number" min="1" max="1000" value="20" class="input-field" required>
+              <div class="pill-group">
+                <button type="button" class="pill-btn" onclick="setCount(10)">+10</button>
+                <button type="button" class="pill-btn" onclick="setCount(25)">+25</button>
+                <button type="button" class="pill-btn" onclick="setCount(50)">+50</button>
+                <button type="button" class="pill-btn" onclick="setCount(100)">+100</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Submit Button -->
+          <div class="control-group" style="justify-content: flex-end;">
+            <button type="submit" id="generateBtn" class="btn btn-primary" style="height: 42px;">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polygon points="5 3 19 12 5 21 5 3"/>
+              </svg>
+              <span>Generate Batch</span>
+            </button>
+          </div>
+        </div>
+      </form>
+
+      <!-- Feedback Banner -->
+      <div id="statusBanner" class="alert-banner">
+        <span id="bannerText">Dataset generated successfully.</span>
+        <button type="button" class="btn btn-secondary btn-icon" onclick="dismissBanner()" style="padding: 2px 6px; font-size: 11px;">✕</button>
+      </div>
+    </section>
+
+    <!-- Telemetry Table -->
+    <section class="events-panel">
+      <!-- Toolbar: Filters + Search -->
+      <div class="table-toolbar">
+        <div class="filter-tabs">
+          <button type="button" class="tab-btn active" data-filter="all" onclick="setFilter('all')">
+            All Events
+            <span class="tab-count" id="countAll">0</span>
+          </button>
+          <button type="button" class="tab-btn" data-filter="review" onclick="setFilter('review')">
+            Needs Review
+            <span class="tab-count" id="countReview">0</span>
+          </button>
+          <button type="button" class="tab-btn" data-filter="informational" onclick="setFilter('informational')">
+            Informational
+            <span class="tab-count" id="countInfo">0</span>
+          </button>
+        </div>
+
+        <div style="display: flex; align-items: center; gap: 12px;">
+          <div class="search-box">
+            <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="11" cy="11" r="8"/>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+            </svg>
+            <input type="text" id="searchInput" class="search-input" placeholder="Search action, IP, user, error...">
+          </div>
+        </div>
+      </div>
+
+      <!-- Events Table -->
+      <div class="table-responsive">
+        <table id="eventsTable">
+          <thead>
+            <tr>
+              <th>Status</th>
+              <th>Time (UTC)</th>
+              <th>Action</th>
+              <th>User Identity</th>
+              <th>Region · Source</th>
+              <th>Source IP</th>
+              <th>Security Note</th>
+              <th style="text-align: right;">Action</th>
+            </tr>
+          </thead>
+          <tbody id="eventRows">
+            <!-- Populated dynamically -->
+          </tbody>
+        </table>
+
+        <!-- Empty State -->
+        <div id="emptyState" class="empty-state" style="display: none;">
+          <div class="empty-icon">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+              <polyline points="14 2 14 8 20 8"/>
+            </svg>
+          </div>
+          <div class="empty-title">No Telemetry Events Found</div>
+          <div class="empty-desc" id="emptyDesc">Generate your first batch of synthetic audit events above to begin inspecting security telemetry.</div>
+          <button type="button" class="btn btn-secondary" onclick="generateQuickSample()" style="margin-top: 8px;">
+            Generate 20 Routine Events
+          </button>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- Event Inspector Modal -->
+  <div id="inspectorModal" class="modal-backdrop" onclick="handleBackdropClick(event)">
+    <div class="modal-window">
+      <div class="modal-header">
+        <div class="modal-title">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#0ea5e9" stroke-width="2">
+            <circle cx="12" cy="12" r="10"/>
+            <line x1="12" y1="16" x2="12" y2="12"/>
+            <line x1="12" y1="8" x2="12.01" y2="8"/>
+          </svg>
+          Security Telemetry Inspector
+        </div>
+        <button type="button" class="btn btn-secondary btn-icon" onclick="closeInspector()" title="Close">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="inspector-grid" id="inspectorFields">
+          <!-- Populated dynamically -->
+        </div>
+
+        <div>
+          <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px;">
+            <span style="font-size: 12px; font-weight: 600; text-transform: uppercase; color: var(--text-muted);">
+              Raw Synthetic Payload (JSON)
+            </span>
+            <button type="button" class="btn btn-secondary" style="padding: 4px 10px; font-size: 11px;" onclick="copyRawJson()">
+              Copy JSON
+            </button>
+          </div>
+          <pre id="rawJsonBox" class="json-code-box"></pre>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" onclick="closeInspector()">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Clear Confirmation Modal -->
+  <div id="confirmModal" class="modal-backdrop" onclick="handleConfirmBackdrop(event)">
+    <div class="modal-window confirm-modal">
+      <div class="modal-header">
+        <div class="modal-title" style="color: #fb7185;">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+            <line x1="12" y1="9" x2="12" y2="13"/>
+            <line x1="12" y1="17" x2="12.01" y2="17"/>
+          </svg>
+          Reset Telemetry Database
+        </div>
+        <button type="button" class="btn btn-secondary btn-icon" onclick="closeConfirmModal()">✕</button>
+      </div>
+      <div class="modal-body" style="padding: 16px 24px;">
+        <p style="color: #cbd5e1; font-size: 13px;">Are you sure you want to clear all synthetic events? This will delete all generated telemetry from the local database.</p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" onclick="closeConfirmModal()">Cancel</button>
+        <button type="button" class="btn btn-danger" id="confirmDeleteBtn" onclick="executeClear()">Confirm Clear</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="2">
+      <polyline points="20 6 9 17 4 12"/>
+    </svg>
+    <span id="toastMsg">Action completed successfully.</span>
+  </div>
+
+  <script>
+    // State
+    let rawEvents = [];
+    let currentFilter = 'all';
+    let currentSearch = '';
+    let selectedEventPayload = null;
+
+    const el = id => document.getElementById(id);
+
+    // API Helper
+    async function request(url, options = {}) {
+      const res = await fetch(url, options);
+      if (!res.ok) {
+        let errText = `Request failed: ${res.status}`;
+        try {
+          const json = await res.json();
+          if (json.detail) errText = json.detail;
+        } catch (_) {}
+        throw new Error(errText);
+      }
+      return res.json();
+    }
+
+    // Refresh Data
+    async function refresh(isManual = false) {
+      const refreshBtn = el('refreshBtn');
+      if (isManual) {
+        refreshBtn.disabled = true;
+        refreshBtn.innerHTML = '<span class="spinner"></span> Refreshing';
+      }
+
+      try {
+        const [stats, events] = await Promise.all([
+          request('/api/stats'),
+          request('/api/events')
+        ]);
+
+        rawEvents = events;
+        updateStats(stats);
+        renderTable();
+        if (isManual) showToast('Data refreshed');
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        if (isManual) {
+          refreshBtn.disabled = false;
+          refreshBtn.innerHTML = `
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/>
+              <path d="M21 3v5h-5"/>
+              <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/>
+              <path d="M8 16H3v5"/>
+            </svg> Refresh`;
+        }
+      }
+    }
+
+    // Update Stats & Progress Bar
+    function updateStats(stats) {
+      el('total').textContent = stats.total.toLocaleString();
+      el('review').textContent = stats.review.toLocaleString();
+      el('informational').textContent = stats.informational.toLocaleString();
+
+      const total = stats.total || 0;
+      const review = stats.review || 0;
+      const info = stats.informational || 0;
+
+      const reviewRatio = total > 0 ? ((review / total) * 100).toFixed(1) : 0;
+      const infoRatio = total > 0 ? ((info / total) * 100).toFixed(1) : 0;
+
+      el('reviewPct').textContent = `${reviewRatio}%`;
+      el('infoPct').textContent = `${infoRatio}%`;
+
+      el('distributionSummary').textContent = `${info.toLocaleString()} Informational · ${review.toLocaleString()} Review`;
+
+      if (total > 0) {
+        el('distBarInfo').style.width = `${(info / total) * 100}%`;
+        el('distBarReview').style.width = `${(review / total) * 100}%`;
+      } else {
+        el('distBarInfo').style.width = '50%';
+        el('distBarReview').style.width = '50%';
+      }
+
+      // Tab counters
+      el('countAll').textContent = total;
+      el('countReview').textContent = review;
+      el('countInfo').textContent = info;
+    }
+
+    // Filter & Search Logic
+    function getFilteredEvents() {
+      return rawEvents.filter(item => {
+        // Status filter
+        if (currentFilter !== 'all' && item.status !== currentFilter) {
+          return false;
+        }
+
+        // Search filter
+        if (currentSearch) {
+          const q = currentSearch.toLowerCase();
+          const evt = item.event;
+          const matchId = (evt.eventID || '').toLowerCase().includes(q);
+          const matchAction = (evt.eventName || '').toLowerCase().includes(q);
+          const matchSource = (evt.eventSource || '').toLowerCase().includes(q);
+          const matchUser = (evt.userIdentity?.userName || '').toLowerCase().includes(q);
+          const matchIp = (evt.sourceIPAddress || '').toLowerCase().includes(q);
+          const matchRegion = (evt.awsRegion || '').toLowerCase().includes(q);
+          const matchError = (evt.errorCode || '').toLowerCase().includes(q);
+          const matchReason = (item.reason || '').toLowerCase().includes(q);
+
+          return matchId || matchAction || matchSource || matchUser || matchIp || matchRegion || matchError || matchReason;
+        }
+
+        return true;
+      });
+    }
+
+    // Render Table
+    function renderTable() {
+      const filtered = getFilteredEvents();
+      const tbody = el('eventRows');
+      const emptyState = el('emptyState');
+      const table = el('eventsTable');
+
+      tbody.replaceChildren();
+
+      if (filtered.length === 0) {
+        table.style.display = 'none';
+        emptyState.style.display = 'flex';
+        if (rawEvents.length > 0) {
+          el('emptyDesc').textContent = 'No events match your current filter or search criteria.';
+        } else {
+          el('emptyDesc').textContent = 'Generate your first batch of synthetic audit events above to begin inspecting security telemetry.';
+        }
+        return;
+      }
+
+      table.style.display = 'table';
+      emptyState.style.display = 'none';
+
+      filtered.forEach(item => {
+        const tr = document.createElement('tr');
+        const evt = item.event;
+
+        // Format Date
+        let formattedTime = evt.eventTime;
+        try {
+          const d = new Date(evt.eventTime);
+          formattedTime = d.toLocaleTimeString([], { hour12: false }) + ' UTC';
+        } catch (_) {}
+
+        // Status Badge
+        const isReview = item.status === 'review';
+        const statusBadge = isReview
+          ? `<span class="badge badge-review">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+              Review
+            </span>`
+          : `<span class="badge badge-info">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+              Info
+            </span>`;
+
+        // Action Name
+        const actionHtml = `<span class="action-badge">${escapeHtml(evt.eventName || 'Unknown')}</span>`;
+
+        // User Identity
+        const userHtml = evt.userIdentity
+          ? `<span class="mono-cell">${escapeHtml(evt.userIdentity.userName || 'anonymous')}</span> <span class="dim-cell">(${escapeHtml(evt.userIdentity.type || 'Unknown')})</span>`
+          : `<span class="dim-cell">-</span>`;
+
+        // Region & Source
+        const regionSourceHtml = `<span class="dim-cell">${escapeHtml(evt.awsRegion || 'global')} · ${escapeHtml(evt.eventSource || '-')}</span>`;
+
+        // IP
+        const ipHtml = `<span class="mono-cell">${escapeHtml(evt.sourceIPAddress || '-')}</span>`;
+
+        // Security Reason / Error
+        let securityHtml = `<span class="dim-cell">${escapeHtml(item.reason || 'Normal')}</span>`;
+        if (evt.errorCode) {
+          securityHtml = `<span class="error-badge">
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+            ${escapeHtml(evt.errorCode)}
+          </span>`;
+        }
+
+        tr.innerHTML = `
+          <td>${statusBadge}</td>
+          <td title="${escapeHtml(evt.eventTime)}">${formattedTime}</td>
+          <td>${actionHtml}</td>
+          <td>${userHtml}</td>
+          <td>${regionSourceHtml}</td>
+          <td>${ipHtml}</td>
+          <td>${securityHtml}</td>
+          <td style="text-align: right;">
+            <button type="button" class="btn btn-secondary" style="padding: 4px 8px; font-size: 11px;">Inspect</button>
+          </td>
+        `;
+
+        tr.addEventListener('click', () => openInspector(item));
+        tbody.appendChild(tr);
+      });
+    }
+
+    // Modal Inspection
+    function openInspector(item) {
+      selectedEventPayload = item.event;
+      const evt = item.event;
+
+      const fields = [
+        { label: 'Event ID', val: evt.eventID },
+        { label: 'Event Name', val: evt.eventName },
+        { label: 'Event Source', val: evt.eventSource },
+        { label: 'Event Time', val: evt.eventTime },
+        { label: 'AWS Region', val: evt.awsRegion },
+        { label: 'Source IP Address', val: evt.sourceIPAddress },
+        { label: 'User Identity', val: `${evt.userIdentity?.userName || '-'} (${evt.userIdentity?.type || '-'})` },
+        { label: 'Error Code', val: evt.errorCode || 'None (Success)' },
+        { label: 'Classification Status', val: item.status.toUpperCase() },
+        { label: 'Decision Reason', val: item.reason || '-' },
+        { label: 'Dataset ID', val: evt.metadata?.dataset_id || '-' }
+      ];
+
+      const fieldsContainer = el('inspectorFields');
+      fieldsContainer.innerHTML = fields.map(f => `
+        <div class="inspector-item">
+          <span class="inspector-label">${escapeHtml(f.label)}</span>
+          <span class="inspector-val">${escapeHtml(String(f.val))}</span>
+        </div>
+      `).join('');
+
+      el('rawJsonBox').textContent = JSON.stringify(item, null, 2);
+      el('inspectorModal').classList.add('open');
+    }
+
+    function closeInspector() {
+      el('inspectorModal').classList.remove('open');
+      selectedEventPayload = null;
+    }
+
+    function handleBackdropClick(e) {
+      if (e.target === el('inspectorModal')) closeInspector();
+    }
+
+    function handleConfirmBackdrop(e) {
+      if (e.target === el('confirmModal')) closeConfirmModal();
+    }
+
+    function copyRawJson() {
+      if (!selectedEventPayload) return;
+      navigator.clipboard.writeText(JSON.stringify(selectedEventPayload, null, 2)).then(() => {
+        showToast('Raw JSON copied to clipboard');
+      });
+    }
+
+    // Form Generation Handlers
+    el('generateForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const count = Number(el('countInput').value);
+      const scenarioInput = document.querySelector('input[name="scenario"]:checked');
+      const scenario = scenarioInput ? scenarioInput.value : 'routine';
+
+      const btn = el('generateBtn');
+      btn.disabled = true;
+      btn.innerHTML = '<span class="spinner"></span> Generating...';
+
+      try {
+        const result = await request('/api/generate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ count, scenario })
+        });
+
+        showBanner(`Generated ${result.count} synthetic ${scenario === 'denied' ? 'denied-request' : 'routine'} events.`);
+        showToast(`Created ${result.count} events (${scenario})`);
+        await refresh();
+      } catch (err) {
+        showBanner(`Error: ${err.message}`, true);
+        showToast(err.message, true);
+      } finally {
+        btn.disabled = false;
+        btn.innerHTML = `
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polygon points="5 3 19 12 5 21 5 3"/>
+          </svg>
+          <span>Generate Batch</span>
+        `;
+      }
+    });
+
+    // Preset helper
+    function setCount(num) {
+      el('countInput').value = num;
+    }
+
+    function generateQuickSample() {
+      el('countInput').value = 20;
+      document.querySelector('input[name="scenario"][value="routine"]').checked = true;
+      updateScenarioCardActive();
+      el('generateForm').dispatchEvent(new Event('submit'));
+    }
+
+    // Scenario card selection styling
+    document.querySelectorAll('.scenario-card').forEach(card => {
+      card.addEventListener('click', () => {
+        document.querySelectorAll('.scenario-card').forEach(c => c.classList.remove('active'));
+        card.classList.add('active');
+      });
+    });
+
+    function updateScenarioCardActive() {
+      document.querySelectorAll('.scenario-card').forEach(card => {
+        const radio = card.querySelector('input[type="radio"]');
+        if (radio && radio.checked) card.classList.add('active');
+        else card.classList.remove('active');
+      });
+    }
+
+    // Filter tab clicks
+    function setFilter(filter) {
+      currentFilter = filter;
+      document.querySelectorAll('.tab-btn').forEach(btn => {
+        if (btn.dataset.filter === filter) btn.classList.add('active');
+        else btn.classList.remove('active');
+      });
+      renderTable();
+    }
+
+    // Search input handler
+    el('searchInput').addEventListener('input', (e) => {
+      currentSearch = e.target.value.trim();
+      renderTable();
+    });
+
+    // Clear Modal Handling
+    el('clearBtn').addEventListener('click', () => {
+      el('confirmModal').classList.add('open');
+    });
+
+    function closeConfirmModal() {
+      el('confirmModal').classList.remove('open');
+    }
+
+    async function executeClear() {
+      const btn = el('confirmDeleteBtn');
+      btn.disabled = true;
+      btn.innerHTML = '<span class="spinner"></span> Clearing';
+
+      try {
+        await request('/api/events', { method: 'DELETE' });
+        closeConfirmModal();
+        showToast('All events cleared');
+        await refresh();
+      } catch (err) {
+        showToast(`Failed to clear: ${err.message}`, true);
+      } finally {
+        btn.disabled = false;
+        btn.innerHTML = 'Confirm Clear';
+      }
+    }
+
+    // Refresh button
+    el('refreshBtn').addEventListener('click', () => refresh(true));
+
+    // Toast
+    let toastTimeout;
+    function showToast(msg, isError = false) {
+      const toast = el('toast');
+      const text = el('toastMsg');
+      text.textContent = msg;
+      toast.style.borderColor = isError ? 'var(--rose)' : '#334155';
+      toast.classList.add('show');
+      clearTimeout(toastTimeout);
+      toastTimeout = setTimeout(() => toast.classList.remove('show'), 3500);
+    }
+
+    // Banner
+    function showBanner(msg, isError = false) {
+      const banner = el('statusBanner');
+      banner.style.background = isError ? 'var(--rose-bg)' : 'rgba(14, 165, 233, 0.1)';
+      banner.style.borderColor = isError ? 'var(--rose-border)' : 'rgba(14, 165, 233, 0.25)';
+      banner.style.color = isError ? '#fda4af' : '#e0f2fe';
+      el('bannerText').textContent = msg;
+      banner.classList.add('active');
+    }
+
+    function dismissBanner() {
+      el('statusBanner').classList.remove('active');
+    }
+
+    function escapeHtml(str) {
+      if (!str) return '';
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    // Keyboard shortcuts
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        closeInspector();
+        closeConfirmModal();
+      }
+    });
+
+    // Initial load
+    refresh();
+  </script>
+</body>
+</html>

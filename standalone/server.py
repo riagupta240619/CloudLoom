@@ -4,6 +4,7 @@ import sqlite3
 from pathlib import Path
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, Response
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from typing import Literal
 from .core import generate, classify
@@ -20,10 +21,6 @@ def connect():
 class GenerateRequest(BaseModel):
     count: int = Field(20, ge=1, le=1000)
     scenario: Literal["routine", "denied"] = "routine"
-
-@app.get("/")
-def home():
-    return FileResponse(Path(__file__).with_name("index.html"))
 
 @app.get("/health")
 def health():
@@ -46,6 +43,12 @@ def events():
         rows = conn.execute("SELECT status, reason, payload FROM events ORDER BY rowid DESC LIMIT 200").fetchall()
     return [{"status": s, "reason": r, "event": json.loads(p)} for s,r,p in rows]
 
+@app.delete("/api/events")
+def clear_events():
+    with connect() as conn:
+        conn.execute("DELETE FROM events")
+    return {"status": "cleared"}
+
 @app.get("/api/stats")
 def stats():
     with connect() as conn:
@@ -57,3 +60,31 @@ def export():
     with connect() as conn:
         rows = conn.execute("SELECT payload FROM events ORDER BY rowid").fetchall()
     return Response("".join(p+"\n" for (p,) in rows), media_type="application/x-ndjson", headers={"Content-Disposition": "attachment; filename=cloudloom-synthetic.jsonl"})
+
+# Serve Frontend SPA
+dist_dir = Path(__file__).parent / "dist"
+if not dist_dir.exists():
+    alt_dist = Path(__file__).parent.parent / "frontend" / "dist"
+    if alt_dist.exists():
+        dist_dir = alt_dist
+
+if dist_dir.exists() and (dist_dir / "assets").exists():
+    app.mount("/assets", StaticFiles(directory=dist_dir / "assets"), name="assets")
+
+@app.get("/{full_path:path}")
+def serve_spa(full_path: str = ""):
+    if full_path.startswith("api/") or full_path == "health":
+        raise HTTPException(status_code=404, detail="Not Found")
+    
+    if dist_dir.exists():
+        target_file = dist_dir / full_path
+        if full_path and target_file.is_file():
+            return FileResponse(target_file)
+        index_file = dist_dir / "index.html"
+        if index_file.is_file():
+            return FileResponse(index_file)
+
+    fallback = Path(__file__).with_name("index.html")
+    if fallback.is_file():
+        return FileResponse(fallback)
+    raise HTTPException(status_code=404, detail="Frontend build not found")
