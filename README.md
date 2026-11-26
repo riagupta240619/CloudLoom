@@ -1,41 +1,22 @@
 # CloudLoom
 
-CloudLoom joins **SynthoSec synthetic cloud telemetry** with the **CloudGuardian** detection pipeline. It is an integration workspace, not a fork that copies either source tree.
+Standalone local security telemetry lab. The default application does not require SynthoSec, CloudGuardian, AWS, or Kafka.
 
-## Repositories
+## Start
 
-- [SynthoSec](https://github.com/riagupta240619/Synthetic-Log-generator)
-- [CloudGuardian fork](https://github.com/riagupta240619/Cloud_Gaurdian)
-
-## Local setup (Windows PowerShell)
-
-```powershell
-git clone https://github.com/riagupta240619/CloudLoom.git
-cd CloudLoom
-powershell -ExecutionPolicy Bypass -File scripts/connect-repos.ps1
-powershell -ExecutionPolicy Bypass -File scripts/bootstrap.ps1
+```sh
+docker compose up --build -d
 ```
 
-Then launch SynthoSec, Kafka, OpenSearch, and CloudGuardian using their existing project instructions. Both FastAPI servers must have separate host ports. Configure CloudLoom's `.env` with the SynthoSec backend URL and Kafka bootstrap address. For a local, isolated CloudGuardian environment, set `KAFKA_TOPIC=cloud_logs`; the template defaults to `cloudloom_test` intentionally to prevent accidental injection into other environments.
+Open http://localhost:8080. Generate routine or denied-request synthetic fixtures, inspect results and export JSONL. All records are synthetic; no AWS calls are made. SQLite data persists in a named Docker volume.
 
-To fetch and validate an existing AWS-shaped SynthoSec dataset:
+## Tests
 
-```powershell
-python -m integration.publish YOUR_DATASET_ID
+```sh
+python -m unittest discover -s tests
 ```
 
-The default command is a **dry run**, writing `output/synthetic.jsonl`. After confirming a local test Kafka broker and the intended topic:
+## Scope
+The standalone MVP uses FastAPI, a native HTML dashboard and SQLite. It has basic per-event review classification, not the original advanced engines, correlation or incident management. Local use only; no authentication yet. AWS collection, Kafka, MongoDB, OpenSearch, React and XDR delivery remain future work. No cloud resources are provisioned.
 
-```powershell
-python -m integration.publish YOUR_DATASET_ID --publish
-```
-
-See [detailed local setup](docs/LOCAL_INTEGRATION.md) for service-specific configuration and verification.
-
-## Current status
-
-- Implemented: dataset fetch, AWS-shaped event validation, synthetic provenance labeling, JSONL output, Kafka producer with delivery callbacks, contract tests, local setup scripts.
-- Not yet verified: running both systems together, Kafka end-to-end delivery, OpenSearch persistence, dashboard provenance filtering.
-- Pending: CloudGuardian fork modifications to persist provenance; secure AWS collection, XDR delivery and deployment.
-
-No AWS infrastructure is deployed or charged. Do not send synthetic test records to production monitoring. CloudGuardian fork has no visible LICENSE file; confirm authorization from its original author before redistributing or deploying it beyond permitted uses.
+Legacy optional integration adapters are retained under integration/ and scripts/; they are not necessary for the standalone application. Original repositories remain unchanged.
