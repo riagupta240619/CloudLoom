@@ -90,7 +90,8 @@ def _configured() -> dict:
         "synthetic": bool(os.getenv("SYNTHOSEC_URL")),
         "real": os.getenv("ENABLE_REAL_AWS", "").lower() == "true" and
                 bool(os.getenv("AWS_CLOUDTRAIL_BUCKET")) and bool(os.getenv("AWS_CLOUDTRAIL_PREFIX")),
-        "guardian": bool(os.getenv("GUARDIAN_URL")) and bool(os.getenv("BRIDGE_TOKEN")),
+        "guardian": bool(os.getenv("GUARDIAN_SYNTH_URL")) and
+                    bool(os.getenv("GUARDIAN_REAL_URL")) and len(os.getenv("BRIDGE_TOKEN", "")) >= 32,
     }
 
 
@@ -177,23 +178,44 @@ def _read_real(max_objects: int, db_conn) -> tuple[list[dict], list[tuple[str, s
 
 
 def _analyze(events: list[dict]) -> list[dict]:
+    """Route each event solely to the corresponding CloudGuardian process."""
     if not events:
         return []
-    url = os.getenv("GUARDIAN_URL", "").rstrip("/")
+    servers = {
+        "synthetic": os.getenv("GUARDIAN_SYNTH_URL", "").rstrip("/"),
+        "real_aws": os.getenv("GUARDIAN_REAL_URL", "").rstrip("/"),
+    }
     secret = os.getenv("BRIDGE_TOKEN", "")
-    if not url or len(secret) < 32:
+    if len(secret) < 32:
         raise HTTPException(503, "CloudGuardian bridge is not configured securely")
+    results = [None] * len(events)
     try:
-        with httpx.Client(timeout=120) as client:
-            res = client.post(f"{url}/analyze", json={"events": events},
-                              headers={"X-Bridge-Token": secret})
-            res.raise_for_status()
-        results = res.json()["results"]
-        if len(results) != len(events):
-            raise ValueError("CloudGuardian result length mismatch")
+        with httpx.Client(timeout=180) as client:
+            for origin, endpoint in servers.items():
+                selected = [(i, event) for i, event in enumerate(events)
+                            if event.get("metadata", {}).get("origin") == origin]
+                if not selected:
+                    continue
+                if not endpoint:
+                    raise HTTPException(503, "CloudGuardian source bridge is not configured")
+                for offset in range(0, len(selected), 40):
+                    chunk = selected[offset:offset + 40]
+                    response = client.post(
+                        f"{endpoint}/analyze",
+                        json={"events": [event for _, event in chunk]},
+                        headers={"X-Bridge-Token": secret})
+                    response.raise_for_status()
+                    verdicts = response.json()["results"]
+                    if len(verdicts) != len(chunk):
+                        raise ValueError("CloudGuardian result length mismatch")
+                    for (index, _), verdict in zip(chunk, verdicts):
+                        results[index] = verdict
+        if any(result is None for result in results):
+            raise ValueError("Missing CloudGuardian analysis verdict")
         return results
     except (httpx.HTTPError, ValueError, KeyError) as exc:
         raise HTTPException(502, f"CloudGuardian processing failed: {type(exc).__name__}") from exc
+
 
 
 def perform_ingest(request: IngestRequest) -> dict:

@@ -9,7 +9,8 @@ services:
       CLOUDLOOM_DB: /data/cloudloom.db
       SYNTHOSEC_URL: http://synthosec:8000
       SYNTHOSEC_API_KEY: ${SYNTHOSEC_API_KEY:?Run scripts/setup.ps1 first}
-      GUARDIAN_URL: http://guardian:8001
+      GUARDIAN_SYNTH_URL: http://guardian-synthetic:8001
+      GUARDIAN_REAL_URL: http://guardian-real:8001
       BRIDGE_TOKEN: ${BRIDGE_TOKEN:?Run scripts/setup.ps1 first}
       ENABLE_REAL_AWS: ${ENABLE_REAL_AWS:-false}
       AWS_CLOUDTRAIL_BUCKET: ${AWS_CLOUDTRAIL_BUCKET:-}
@@ -24,7 +25,9 @@ services:
     depends_on:
       synthosec:
         condition: service_started
-      guardian:
+      guardian-synthetic:
+        condition: service_started
+      guardian-real:
         condition: service_started
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health')"]
@@ -55,7 +58,7 @@ services:
       - mongodb-data:/data/db
     restart: unless-stopped
 
-  guardian:
+  guardian-synthetic:
     build:
       context: .
       dockerfile: bridge/Dockerfile
@@ -70,6 +73,29 @@ services:
       OPENSEARCH_VERIFY_CERTS: "false"
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Run scripts/setup.ps1 first}
       BRIDGE_TOKEN: ${BRIDGE_TOKEN:?Run scripts/setup.ps1 first}
+      GUARDIAN_SOURCE: synthetic
+      CLOUDTRAIL_S3_INGESTION_ENABLED: "false"
+    depends_on:
+      opensearch:
+        condition: service_healthy
+    restart: unless-stopped
+
+  guardian-real:
+    build:
+      context: .
+      dockerfile: bridge/Dockerfile
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: localhost:9092
+      KAFKA_TOPIC: cloud_logs
+      OPENSEARCH_HOST: opensearch
+      OPENSEARCH_PORT: 9200
+      OPENSEARCH_USERNAME: local-internal
+      OPENSEARCH_PASSWORD: local-internal
+      OPENSEARCH_USE_SSL: "false"
+      OPENSEARCH_VERIFY_CERTS: "false"
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Run scripts/setup.ps1 first}
+      BRIDGE_TOKEN: ${BRIDGE_TOKEN:?Run scripts/setup.ps1 first}
+      GUARDIAN_SOURCE: real_aws
       CLOUDTRAIL_S3_INGESTION_ENABLED: "false"
     depends_on:
       opensearch:
