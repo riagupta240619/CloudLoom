@@ -1,0 +1,10 @@
+# Optional local AWS profile / SSO read-only mount.
+# PowerShell: $env:AWS_CONFIG_DIR = "$HOME\.aws"
+# docker compose -f compose.yaml -f compose.aws.yaml up --build -d
+services:
+  cloudloom:
+    volumes:
+      - type: bind
+        source: ${AWS_CONFIG_DIR:?Set AWS_CONFIG_DIR to your local .aws folder}
+        target: /root/.aws
+        read_only: true

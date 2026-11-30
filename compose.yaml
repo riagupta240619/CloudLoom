@@ -1,14 +1,98 @@
+# CloudLoom frontend + authentic SynthoSec generators + CloudGuardian engine.
+# Only the CloudLoom UI port is published to the loopback interface.
 services:
   cloudloom:
     build: .
     ports:
       - "127.0.0.1:8080:8080"
+    environment:
+      CLOUDLOOM_DB: /data/cloudloom.db
+      SYNTHOSEC_URL: http://synthosec:8000
+      SYNTHOSEC_API_KEY: ${SYNTHOSEC_API_KEY:?Run scripts/setup.ps1 first}
+      GUARDIAN_URL: http://guardian:8001
+      BRIDGE_TOKEN: ${BRIDGE_TOKEN:?Run scripts/setup.ps1 first}
+      ENABLE_REAL_AWS: ${ENABLE_REAL_AWS:-false}
+      AWS_CLOUDTRAIL_BUCKET: ${AWS_CLOUDTRAIL_BUCKET:-}
+      AWS_CLOUDTRAIL_PREFIX: ${AWS_CLOUDTRAIL_PREFIX:-}
+      AWS_REGION: ${AWS_REGION:-ap-south-1}
+      AWS_PROFILE: ${AWS_PROFILE:-default}
+      AWS_EXPORT_BUCKET: ${AWS_EXPORT_BUCKET:-}
+      AWS_EXPORT_PREFIX: ${AWS_EXPORT_PREFIX:-exports/cloudloom}
+      ALLOW_S3_PUBLISH: ${ALLOW_S3_PUBLISH:-false}
     volumes:
       - cloudloom-data:/data
+    depends_on:
+      synthosec:
+        condition: service_started
+      guardian:
+        condition: service_started
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health')"]
-      interval: 10s
-      timeout: 3s
+      interval: 20s
+      timeout: 5s
       retries: 5
+    restart: unless-stopped
+
+  synthosec:
+    build:
+      context: ./vendors/synthosec/backend
+    environment:
+      MONGODB_URL: mongodb://mongodb:27017
+      DATABASE_NAME: synthetic_logs_db
+      DATA_DIR: /app/data
+      SCENARIO_API_KEY: ${SYNTHOSEC_API_KEY:?Run scripts/setup.ps1 first}
+      APP_ENV: production
+    volumes:
+      - synthosec-data:/app/data
+    depends_on:
+      mongodb:
+        condition: service_started
+    restart: unless-stopped
+
+  mongodb:
+    image: mongo:7.0
+    volumes:
+      - mongodb-data:/data/db
+    restart: unless-stopped
+
+  guardian:
+    build:
+      context: .
+      dockerfile: bridge/Dockerfile
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: localhost:9092
+      KAFKA_TOPIC: cloud_logs
+      OPENSEARCH_HOST: opensearch
+      OPENSEARCH_PORT: 9200
+      OPENSEARCH_USERNAME: local-internal
+      OPENSEARCH_PASSWORD: local-internal
+      OPENSEARCH_USE_SSL: "false"
+      OPENSEARCH_VERIFY_CERTS: "false"
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Run scripts/setup.ps1 first}
+      BRIDGE_TOKEN: ${BRIDGE_TOKEN:?Run scripts/setup.ps1 first}
+      CLOUDTRAIL_S3_INGESTION_ENABLED: "false"
+    depends_on:
+      opensearch:
+        condition: service_healthy
+    restart: unless-stopped
+
+  opensearch:
+    image: opensearchproject/opensearch:2.15.0
+    environment:
+      discovery.type: single-node
+      DISABLE_SECURITY_PLUGIN: "true"
+      OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m"
+    volumes:
+      - opensearch-data:/usr/share/opensearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9200/_cluster/health >/dev/null"]
+      interval: 15s
+      timeout: 10s
+      retries: 25
+    restart: unless-stopped
+
 volumes:
   cloudloom-data:
+  synthosec-data:
+  mongodb-data:
+  opensearch-data:
