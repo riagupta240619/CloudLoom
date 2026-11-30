@@ -1,0 +1,6 @@
+[submodule "vendors/synthosec"]
+	path = vendors/synthosec
+	url = https://github.com/riagupta240619/Synthetic-Log-generator.git
+[submodule "vendors/cloudguardian"]
+	path = vendors/cloudguardian
+	url = https://github.com/krishmalik007/Cloud_Gaurdian.git
