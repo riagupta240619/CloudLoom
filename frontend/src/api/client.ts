@@ -8,7 +8,16 @@ async function fetchJson<T>(url: string, options?: RequestInit): Promise<T> {
     let message = `API request failed: ${res.status} ${res.statusText}`;
     try {
       const err = await res.json();
-      if (err.detail) message = err.detail;
+      if (typeof err.detail === 'string') {
+        message = err.detail;
+      } else if (err.detail && typeof err.detail === 'object') {
+        const d = err.detail as Record<string, unknown>;
+        const parts = [d.message || d.upstream_detail || JSON.stringify(d)];
+        if (d.service) parts.push(`service=${d.service}`);
+        if (d.stage) parts.push(`stage=${d.stage}`);
+        if (d.correlation_id) parts.push(`correlation_id=${d.correlation_id}`);
+        message = parts.join(' | ');
+      }
     } catch (_) {}
     throw new Error(message);
   }

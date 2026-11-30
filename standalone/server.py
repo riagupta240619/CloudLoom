@@ -12,9 +12,17 @@ from .core import generate, classify
 app = FastAPI(title="CloudLoom")
 db = Path(os.getenv("CLOUDLOOM_DB", "output/cloudloom.db"))
 
+class _ClosingConnection(sqlite3.Connection):
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        try:
+            return super().__exit__(exc_type, exc_val, exc_tb)
+        finally:
+            self.close()
+
+
 def connect():
     db.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(db, timeout=30)
+    conn = sqlite3.connect(db, timeout=30, factory=_ClosingConnection)
     conn.execute("CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, dataset TEXT, status TEXT, reason TEXT, payload TEXT)")
     conn.execute("CREATE TABLE IF NOT EXISTS datasets (dataset_id TEXT PRIMARY KEY, mode TEXT, created_at TEXT, requested INTEGER, accepted INTEGER, details TEXT)")
     conn.execute("CREATE TABLE IF NOT EXISTS s3_checkpoints (object_key TEXT, etag TEXT, PRIMARY KEY (object_key, etag))")

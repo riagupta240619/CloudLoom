@@ -162,10 +162,18 @@ export const CloudSources: React.FC = () => {
 
       {error && <div role="alert" className="rounded border border-rose-300 p-4 text-sm text-rose-700 dark:text-rose-300 flex gap-2"><AlertCircle className="w-4 h-4 shrink-0"/>{error}</div>}
       {result && <div className="rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121927] p-4 text-sm space-y-2">
-        <div className="flex items-center gap-2 text-emerald-600 font-semibold"><CheckCircle2 className="w-4 h-4"/>Ingestion request completed</div>
-        <p className="text-slate-600 dark:text-slate-300">{result.count} new records stored; {result.duplicates} duplicates skipped. Synthetic received: {result.synthetic_received ?? 0}; real received: {result.real_received ?? 0}.</p>
+        {(result.failed_count ?? 0) > 0 || result.errors.length > 0 ? (
+          <div className="flex items-center gap-2 text-amber-600 font-semibold"><AlertCircle className="w-4 h-4"/>Ingestion completed with partial errors</div>
+        ) : (
+          <div className="flex items-center gap-2 text-emerald-600 font-semibold"><CheckCircle2 className="w-4 h-4"/>Ingestion request completed</div>
+        )}
+        <p className="text-slate-600 dark:text-slate-300">
+          {result.count} new records stored; {result.duplicates} duplicates skipped
+          {(result.failed_count ?? 0) > 0 ? `; ${result.failed_count} failed` : ''}.
+          {' '}Synthetic received: {result.synthetic_received ?? 0}; real received: {result.real_received ?? 0}.
+        </p>
         {result.dataset_id && <a className="text-blue-600 text-xs underline" href={api.datasetDownload(result.dataset_id)}>Download dataset JSONL</a>}
-        {result.errors.map(e => <p key={e} className="text-xs text-amber-600">{e}</p>)}
+        {result.errors.map((e, idx) => <p key={`${idx}-${e}`} className="text-xs text-amber-600">{e}</p>)}
         {result.message && <p className="text-xs text-slate-500">{result.message}</p>}
       </div>}
 

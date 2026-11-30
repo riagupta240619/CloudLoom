@@ -4,11 +4,14 @@ Only the server's configured S3 location can be labeled REAL_AWS. No AWS
 credentials, resource creation or automatic security tests are performed here.
 """
 from __future__ import annotations
+import contextvars
 import gzip
 import hashlib
 import io
 import json
+import logging
 import os
+import re
 import threading
 import uuid
 from datetime import datetime, timezone
@@ -21,12 +24,47 @@ from pydantic import BaseModel, Field
 
 from .server import connect
 
+logger = logging.getLogger("cloudloom.unified")
+_CORRELATION_ID: contextvars.ContextVar[str] = contextvars.ContextVar("correlation_id", default="")
 router = APIRouter(prefix="/api", tags=["Unified Ingestion"])
 INGEST_LOCK = threading.Lock()
 MAX_BYTES = 12 * 1024 * 1024
 SENSITIVE_KEYS = {"password", "secretaccesskey", "sessiontoken", "authorization",
                   "accesskeyid", "secretkey", "privatekey", "clientsecret"}
 MODES = ("synthetic", "real", "both")
+_SECRET_RE = re.compile(
+    r"(AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|(?:secret|token|password|api[_-]?key|authorization)\s*[:=]\s*\S+)",
+    re.IGNORECASE,
+)
+
+
+def _redact_text(text: object) -> str:
+    return _SECRET_RE.sub("[REDACTED]", str(text))[:500]
+
+
+def _diagnostic_detail(
+    message: str,
+    *,
+    service: str,
+    stage: str,
+    status_code: int,
+    exception_type: str,
+    correlation_id: str,
+    upstream_detail: str = "",
+    processed_count: int = 0,
+    failed_count: int = 0,
+) -> dict:
+    return {
+        "message": message,
+        "service": service,
+        "stage": stage,
+        "status_code": status_code,
+        "upstream_detail": _redact_text(upstream_detail) if upstream_detail else None,
+        "exception_type": exception_type,
+        "correlation_id": correlation_id,
+        "processed_count": processed_count,
+        "failed_count": failed_count,
+    }
 
 
 class IngestRequest(BaseModel):
@@ -98,21 +136,53 @@ def _configured() -> dict:
 
 
 def _fetch_synthetic(request: IngestRequest) -> list[dict]:
+    correlation_id = _CORRELATION_ID.get() or uuid.uuid4().hex[:12]
     url = os.getenv("SYNTHOSEC_URL", "").rstrip("/")
     if not url:
         raise HTTPException(503, "SynthoSec is not configured")
     try:
+        headers = {"X-API-KEY": os.getenv("SYNTHOSEC_API_KEY", "")}
+        if correlation_id:
+            headers["X-Correlation-ID"] = correlation_id
         with httpx.Client(timeout=60) as client:
             result = client.post(f"{url}/api/generate/cloud", json={
                 "provider": request.provider, "scenario_type": request.scenario, "count": request.count
-            }, headers={"X-API-KEY": os.getenv("SYNTHOSEC_API_KEY", "")})
+            }, headers=headers)
             result.raise_for_status()
         logs = result.json()["logs"]
         if not isinstance(logs, list) or len(logs) != request.count:
             raise ValueError("SynthoSec returned an invalid event count")
         return logs
+    except httpx.HTTPStatusError as exc:
+        logger.exception("SynthoSec generation HTTP error correlation_id=%s", correlation_id)
+        upstream = _redact_text(exc.response.text) if exc.response is not None else ""
+        code = exc.response.status_code if exc.response is not None else 502
+        raise HTTPException(
+            502,
+            detail=_diagnostic_detail(
+                f"SynthoSec generation failed with HTTP {code}",
+                service="synthosec",
+                stage="synthetic_generation",
+                status_code=code,
+                upstream_detail=upstream,
+                exception_type=type(exc).__name__,
+                correlation_id=correlation_id,
+            ),
+        ) from exc
     except (httpx.HTTPError, ValueError, KeyError) as exc:
-        raise HTTPException(502, f"SynthoSec generation failed: {type(exc).__name__}") from exc
+        logger.exception("SynthoSec generation failed correlation_id=%s", correlation_id)
+        raise HTTPException(
+            502,
+            detail=_diagnostic_detail(
+                f"SynthoSec generation failed: {type(exc).__name__}",
+                service="synthosec",
+                stage="synthetic_generation",
+                status_code=502,
+                upstream_detail=str(exc),
+                exception_type=type(exc).__name__,
+                correlation_id=correlation_id,
+            ),
+        ) from exc
 
 
 def _decode_cloudtrail(blob: bytes, key: str) -> list[dict]:
@@ -178,14 +248,42 @@ def _read_real(max_objects: int, db_conn) -> tuple[list[dict], list[tuple[str, s
                 except (ValueError, UnicodeError, json.JSONDecodeError, ClientError, OSError) as exc:
                     errors.append(f"Skipped {key.split('/')[-1]}: {type(exc).__name__}")
     except (BotoCoreError, ClientError) as exc:
-        raise HTTPException(502, f"CloudTrail S3 collection failed: {type(exc).__name__}") from exc
+        logger.exception("CloudTrail S3 collection failed")
+        raise HTTPException(
+            502,
+            detail=_diagnostic_detail(
+                f"CloudTrail S3 collection failed: {type(exc).__name__}",
+                service="aws_s3",
+                stage="cloudtrail_collection",
+                status_code=502,
+                upstream_detail=str(exc),
+                exception_type=type(exc).__name__,
+                correlation_id="s3-read",
+            ),
+        ) from exc
     return events, checkpoints, errors
+
+
+def _extract_upstream_detail(response: httpx.Response | None) -> tuple[str, str]:
+    if response is None:
+        return "", "analyze"
+    try:
+        payload = response.json()
+        detail = payload.get("detail", payload)
+        if isinstance(detail, dict):
+            msg = detail.get("upstream_detail") or detail.get("message") or json.dumps(detail)
+            stage = str(detail.get("stage") or "analyze")
+            return _redact_text(msg), stage
+        return _redact_text(detail), "analyze"
+    except Exception:
+        return _redact_text(response.text), "analyze"
 
 
 def _analyze(events: list[dict]) -> list[dict]:
     """Route each event solely to the corresponding CloudGuardian process."""
     if not events:
         return []
+    correlation_id = _CORRELATION_ID.get() or uuid.uuid4().hex[:12]
     servers = {
         "synthetic": os.getenv("GUARDIAN_SYNTH_URL", "").rstrip("/"),
         "real_aws": os.getenv("GUARDIAN_REAL_URL", "").rstrip("/"),
@@ -194,38 +292,80 @@ def _analyze(events: list[dict]) -> list[dict]:
     if len(secret) < 32:
         raise HTTPException(503, "CloudGuardian bridge is not configured securely")
     results = [None] * len(events)
+    processed_so_far = 0
+    current_origin = "unknown"
     try:
         with httpx.Client(timeout=180) as client:
             for origin, endpoint in servers.items():
+                current_origin = origin
                 selected = [(i, event) for i, event in enumerate(events)
                             if event.get("metadata", {}).get("origin") == origin]
                 if not selected:
                     continue
                 if not endpoint:
                     raise HTTPException(503, "CloudGuardian source bridge is not configured")
+                headers = {"X-Bridge-Token": secret}
+                if correlation_id:
+                    headers["X-Correlation-ID"] = correlation_id
                 for offset in range(0, len(selected), 40):
                     chunk = selected[offset:offset + 40]
                     response = client.post(
                         f"{endpoint}/analyze",
                         json={"events": [event for _, event in chunk]},
-                        headers={"X-Bridge-Token": secret})
+                        headers=headers,
+                    )
                     response.raise_for_status()
                     verdicts = response.json()["results"]
                     if len(verdicts) != len(chunk):
                         raise ValueError("CloudGuardian result length mismatch")
                     for (index, _), verdict in zip(chunk, verdicts):
                         results[index] = verdict
+                        if verdict.get("ok", True) and verdict.get("status") != "error":
+                            processed_so_far += 1
         if any(result is None for result in results):
             raise ValueError("Missing CloudGuardian analysis verdict")
         return results
+    except httpx.HTTPStatusError as exc:
+        logger.exception("CloudGuardian HTTPStatusError correlation_id=%s origin=%s", correlation_id, current_origin)
+        upstream_detail, stage = _extract_upstream_detail(exc.response)
+        status_code = exc.response.status_code if exc.response is not None else 502
+        raise HTTPException(
+            502,
+            detail=_diagnostic_detail(
+                f"CloudGuardian ({current_origin}) failed with HTTP {status_code}: {upstream_detail or type(exc).__name__}",
+                service=f"cloudguardian:{current_origin}",
+                stage=stage,
+                status_code=status_code,
+                upstream_detail=upstream_detail,
+                exception_type=type(exc).__name__,
+                correlation_id=correlation_id,
+                processed_count=processed_so_far,
+                failed_count=len(events) - processed_so_far,
+            ),
+        ) from exc
     except (httpx.HTTPError, ValueError, KeyError) as exc:
-        raise HTTPException(502, f"CloudGuardian processing failed: {type(exc).__name__}") from exc
-
+        logger.exception("CloudGuardian processing failed correlation_id=%s origin=%s", correlation_id, current_origin)
+        raise HTTPException(
+            502,
+            detail=_diagnostic_detail(
+                f"CloudGuardian processing failed: {type(exc).__name__}",
+                service=f"cloudguardian:{current_origin}",
+                stage="analyze",
+                status_code=502,
+                upstream_detail=str(exc),
+                exception_type=type(exc).__name__,
+                correlation_id=correlation_id,
+                processed_count=processed_so_far,
+                failed_count=len(events) - processed_so_far,
+            ),
+        ) from exc
 
 
 def perform_ingest(request: IngestRequest) -> dict:
     if not INGEST_LOCK.acquire(blocking=False):
         raise HTTPException(409, "Another ingestion job is running")
+    correlation_id = uuid.uuid4().hex[:12]
+    token = _CORRELATION_ID.set(correlation_id)
     try:
         available = _configured()
         if request.mode in ("real", "both") and not available["real"]:
@@ -241,8 +381,8 @@ def perform_ingest(request: IngestRequest) -> dict:
             normalized = [normalize(x, "synthetic", dataset, request.provider) for x in synthetic]
             normalized += [normalize(x, "real_aws", dataset, "aws") for x in real]
             if not normalized:
-                return {"dataset_id": None, "count": 0, "duplicates": 0, "errors": errors,
-                        "message": "No new CloudTrail records found"}
+                return {"dataset_id": None, "count": 0, "failed_count": 0, "duplicates": 0, "errors": errors,
+                        "correlation_id": correlation_id, "message": "No new CloudTrail records found"}
             # Deduplicate before CloudGuardian's stateful correlation engine.
             # The source-native eventID remains intact in the exported JSONL.
             accepted = []
@@ -257,33 +397,67 @@ def perform_ingest(request: IngestRequest) -> dict:
             if not accepted:
                 for key, etag in checkpoints:
                     conn.execute("INSERT OR REPLACE INTO s3_checkpoints VALUES(?,?)", (key, etag))
-                return {"dataset_id": None, "count": 0, "duplicates": len(normalized),
-                        "errors": errors, "synthetic_received": len(synthetic),
+                return {"dataset_id": None, "count": 0, "failed_count": 0, "duplicates": len(normalized),
+                        "errors": errors, "correlation_id": correlation_id,
+                        "synthetic_received": len(synthetic),
                         "real_received": len(real), "message": "All events already processed"}
             results = _analyze(accepted)
             inserted = 0
+            failed_count = 0
+            failed_real = False
             for event, verdict in zip(accepted, results):
+                if verdict.get("ok") is False or verdict.get("status") == "error":
+                    failed_count += 1
+                    if event["metadata"]["origin"] == "real_aws":
+                        failed_real = True
+                    errors.append(
+                        f"Skipped {event['eventID']} ({verdict.get('stage', 'analyze')}): "
+                        f"{_redact_text(verdict.get('reason', 'CloudGuardian error'))}"
+                    )
+                    continue
                 event["metadata"]["guardian"] = {"incident_id": verdict.get("incident_id"),
                                                   "risk_score": verdict.get("risk_score", 0),
                                                   "status": verdict.get("status")}
                 status = verdict.get("status", "informational")
                 if status not in ("review", "informational"):
-                    raise HTTPException(502, "Invalid CloudGuardian verdict")
+                    failed_count += 1
+                    errors.append(f"Skipped {event['eventID']}: Invalid CloudGuardian verdict '{status}'")
+                    continue
                 cur = conn.execute(
                     "INSERT OR IGNORE INTO events(id,dataset,status,reason,payload) VALUES(?,?,?,?,?)",
                     (event["metadata"]["origin"] + ":" + event["eventID"], dataset, status, str(verdict.get("reason", "Analyzed by CloudGuardian")),
                      json.dumps(event, ensure_ascii=False, default=str)))
                 inserted += cur.rowcount
-            for key, etag in checkpoints:
-                conn.execute("INSERT OR REPLACE INTO s3_checkpoints VALUES(?,?)", (key, etag))
+            if inserted == 0 and failed_count > 0:
+                raise HTTPException(
+                    502,
+                    detail=_diagnostic_detail(
+                        f"All {failed_count} events failed CloudGuardian analysis",
+                        service="cloudguardian",
+                        stage="analyze",
+                        status_code=502,
+                        upstream_detail=errors[-1] if errors else "No events succeeded",
+                        exception_type="BatchAnalysisError",
+                        correlation_id=correlation_id,
+                        processed_count=0,
+                        failed_count=failed_count,
+                    ),
+                )
+            if not failed_real:
+                for key, etag in checkpoints:
+                    conn.execute("INSERT OR REPLACE INTO s3_checkpoints VALUES(?,?)", (key, etag))
             conn.execute("INSERT INTO datasets(dataset_id,mode,created_at,requested,accepted,details) VALUES(?,?,?,?,?,?)",
                          (dataset, request.mode, datetime.now(timezone.utc).isoformat(),
                           len(normalized), inserted, json.dumps({"errors": errors, "source": request.provider,
-                                                                 "scenario": request.scenario})))
-        return {"dataset_id": dataset, "count": inserted,
-                "duplicates": len(normalized) - inserted, "errors": errors,
+                                                                 "scenario": request.scenario,
+                                                                 "failed_count": failed_count,
+                                                                 "correlation_id": correlation_id})))
+        return {"dataset_id": dataset, "count": inserted, "failed_count": failed_count,
+                "duplicates": len(normalized) - inserted - failed_count, "errors": errors,
+                "correlation_id": correlation_id,
                 "synthetic_received": len(synthetic), "real_received": len(real)}
     finally:
+        _CORRELATION_ID.reset(token)
         INGEST_LOCK.release()
 
 

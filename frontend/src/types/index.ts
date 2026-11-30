@@ -102,8 +102,10 @@ export type IngestRequest = {
 export type IngestResponse = {
   dataset_id: string | null;
   count: number;
+  failed_count?: number;
   duplicates: number;
   errors: string[];
+  correlation_id?: string;
   message?: string;
   synthetic_received?: number;
   real_received?: number;

@@ -72,8 +72,14 @@ export const LogStudio: React.FC = () => {
     </div>
     {error && <div role="alert" className="p-4 rounded border border-rose-300 text-rose-700 dark:text-rose-300 flex gap-2 items-center text-sm"><AlertCircle className="w-4 h-4"/>{error}</div>}
     {result && <div className="bg-white dark:bg-[#121927] rounded-lg border dark:border-slate-800 p-5 text-sm space-y-3">
-      <p className="text-emerald-600 font-semibold flex gap-2 items-center"><Database className="w-4 h-4"/>Dataset created: {result.dataset_id || 'no new events'}</p>
-      <p className="text-slate-500">{result.count} unique events processed through CloudGuardian; {result.duplicates} duplicates skipped.</p>
+      <p className={`${(result.failed_count ?? 0) > 0 ? 'text-amber-600' : 'text-emerald-600'} font-semibold flex gap-2 items-center`}>
+        <Database className="w-4 h-4"/>Dataset created: {result.dataset_id || 'no new events'}
+      </p>
+      <p className="text-slate-500">
+        {result.count} unique events processed through CloudGuardian; {result.duplicates} duplicates skipped
+        {(result.failed_count ?? 0) > 0 ? `; ${result.failed_count} failed` : ''}.
+      </p>
+      {result.errors.map((e, idx) => <p key={`${idx}-${e}`} className="text-xs text-amber-600">{e}</p>)}
       {result.dataset_id && <div className="flex flex-wrap gap-3">
         <a href={api.datasetDownload(result.dataset_id)} className="text-blue-600 underline text-xs inline-flex gap-1 items-center"><Download className="w-4 h-4"/>Download JSONL</a>
         <button className="text-blue-600 underline text-xs" onClick={() => navigate('/event-explorer')}>Explore events</button>
