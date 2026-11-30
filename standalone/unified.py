@@ -219,6 +219,9 @@ def perform_ingest(request: IngestRequest) -> dict:
             results = _analyze(normalized)
             inserted = 0
             for event, verdict in zip(normalized, results):
+                event["metadata"]["guardian"] = {"incident_id": verdict.get("incident_id"),
+                                                  "risk_score": verdict.get("risk_score", 0),
+                                                  "status": verdict.get("status")}
                 status = verdict.get("status", "informational")
                 if status not in ("review", "informational"):
                     raise HTTPException(502, "Invalid CloudGuardian verdict")
@@ -316,3 +319,110 @@ def publish(dataset_id: str):
         raise HTTPException(502, f"S3 export failed: {type(exc).__name__}") from exc
     return {"dataset_id": dataset_id, "origin_mode": mode, "object_key": key,
             "download_url": url, "expires_in": 900}
+
+
+@router.get("/incidents")
+def incidents():
+    """CloudGuardian incident decisions, never inferred from simple access denial."""
+    with connect() as conn:
+        rows = conn.execute("SELECT payload FROM events ORDER BY rowid DESC LIMIT 10000").fetchall()
+    found = {}
+    for (payload,) in rows:
+        event = json.loads(payload)
+        meta = event.get("metadata", {})
+        result = meta.get("guardian") or {}
+        ident = result.get("incident_id")
+        if ident and ident not in found:
+            found[ident] = {
+                "incident_id": ident, "eventID": event.get("eventID", ""),
+                "eventName": event.get("eventName", ""),
+                "eventTime": event.get("eventTime", ""),
+                "origin": meta.get("origin", "unknown"),
+                "dataset_id": meta.get("dataset_id", ""),
+                "risk_score": result.get("risk_score", 0),
+            }
+        if len(found) >= 500:
+            break
+    return list(found.values())
+
+
+# Scheduled polling is opt-in and local to this single Uvicorn worker. It never
+# creates AWS resources; restarting the process leaves the scheduler stopped.
+JOB_STOP = threading.Event()
+JOB_RUN = threading.Event()
+JOB_THREAD = None
+JOB_STATE = {"state": "stopped", "last_run": None, "last_error": None, "last_result": None,
+             "interval_seconds": None, "mode": None}
+
+
+class JobControl(BaseModel):
+    action: Literal["start", "pause", "resume", "stop"]
+    mode: Literal["synthetic", "real", "both"] = "real"
+    interval_seconds: int = Field(300, ge=60, le=86400)
+    provider: Literal["aws", "azure", "gcp"] = "aws"
+    scenario: str = "privilege_escalation"
+    count: int = Field(20, ge=5, le=200)
+    max_objects: int = Field(10, ge=1, le=25)
+
+
+def _run_scheduler(request: IngestRequest, interval: int):
+    while not JOB_STOP.is_set():
+        if JOB_RUN.is_set():
+            try:
+                JOB_STATE["last_result"] = perform_ingest(request)
+                JOB_STATE["last_error"] = None
+            except Exception as exc:
+                JOB_STATE["last_error"] = f"{type(exc).__name__}: {getattr(exc, 'detail', 'Ingestion failed')}"
+            JOB_STATE["last_run"] = datetime.now(timezone.utc).isoformat()
+            JOB_STOP.wait(interval)
+        else:
+            JOB_STOP.wait(1)
+    JOB_STATE["state"] = "stopped"
+    JOB_RUN.clear()
+
+
+@router.get("/ingestion/status")
+def ingestion_status():
+    return dict(JOB_STATE)
+
+
+@router.post("/ingestion/control")
+def ingestion_control(request: JobControl):
+    global JOB_THREAD
+    action = request.action
+    if action == "start":
+        if JOB_THREAD is not None and JOB_THREAD.is_alive():
+            raise HTTPException(409, "Scheduled job is already running")
+        flags = _configured()
+        if request.mode in ("real", "both") and not flags["real"]:
+            raise HTTPException(409, "Real AWS source is not configured")
+        if request.mode in ("synthetic", "both") and not flags["synthetic"]:
+            raise HTTPException(409, "SynthoSec is not configured")
+        if not flags["guardian"]:
+            raise HTTPException(409, "CloudGuardian is not configured")
+        JOB_STOP.clear()
+        JOB_RUN.set()
+        JOB_STATE.update({"state": "running", "last_run": None, "last_error": None,
+                          "last_result": None, "interval_seconds": request.interval_seconds,
+                          "mode": request.mode})
+        payload = IngestRequest(mode=request.mode, provider=request.provider,
+                                scenario=request.scenario, count=request.count,
+                                max_objects=request.max_objects)
+        JOB_THREAD = threading.Thread(target=_run_scheduler,
+                                      args=(payload, request.interval_seconds), daemon=True)
+        JOB_THREAD.start()
+    elif action == "pause":
+        if not JOB_THREAD or not JOB_THREAD.is_alive():
+            raise HTTPException(409, "No active job")
+        JOB_RUN.clear()
+        JOB_STATE["state"] = "paused"
+    elif action == "resume":
+        if not JOB_THREAD or not JOB_THREAD.is_alive():
+            raise HTTPException(409, "No active job")
+        JOB_RUN.set()
+        JOB_STATE["state"] = "running"
+    elif action == "stop":
+        JOB_RUN.clear()
+        JOB_STOP.set()
+        JOB_STATE["state"] = "stopping" if JOB_THREAD and JOB_THREAD.is_alive() else "stopped"
+    return dict(JOB_STATE)

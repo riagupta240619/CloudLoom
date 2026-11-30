@@ -42,7 +42,7 @@ def create(body: GenerateRequest):
 @app.get("/api/events")
 def events():
     with connect() as conn:
-        rows = conn.execute("SELECT status, reason, payload FROM events ORDER BY rowid DESC LIMIT 200").fetchall()
+        rows = conn.execute("SELECT status, reason, payload FROM events ORDER BY rowid DESC LIMIT 2000").fetchall()
     return [{"status": s, "reason": r, "event": json.loads(p)} for s,r,p in rows]
 
 @app.delete("/api/events")
@@ -55,7 +55,12 @@ def clear_events():
 def stats():
     with connect() as conn:
         rows = dict(conn.execute("SELECT status, COUNT(*) FROM events GROUP BY status"))
-    return {"total": sum(rows.values()), "review": rows.get("review", 0), "informational": rows.get("informational", 0)}
+    with connect() as conn:
+        origins = [json.loads(p[0]).get("metadata", {}).get("origin") for p in conn.execute("SELECT payload FROM events")]
+    return {"total": sum(rows.values()), "review": rows.get("review", 0),
+            "informational": rows.get("informational", 0),
+            "synthetic": sum(x in ("synthetic", "cloudloom") for x in origins),
+            "real": sum(x == "real_aws" for x in origins)}
 
 @app.get("/api/export")
 def export():
@@ -83,7 +88,7 @@ def serve_spa(full_path: str = ""):
     
     if dist_dir.exists():
         target_file = dist_dir / full_path
-        if full_path and target_file.is_file():
+        if full_path and target_file.resolve().is_relative_to(dist_dir.resolve()) and target_file.is_file():
             return FileResponse(target_file)
         index_file = dist_dir / "index.html"
         if index_file.is_file():
