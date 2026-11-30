@@ -14,8 +14,10 @@ db = Path(os.getenv("CLOUDLOOM_DB", "output/cloudloom.db"))
 
 def connect():
     db.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(db)
+    conn = sqlite3.connect(db, timeout=30)
     conn.execute("CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, dataset TEXT, status TEXT, reason TEXT, payload TEXT)")
+    conn.execute("CREATE TABLE IF NOT EXISTS datasets (dataset_id TEXT PRIMARY KEY, mode TEXT, created_at TEXT, requested INTEGER, accepted INTEGER, details TEXT)")
+    conn.execute("CREATE TABLE IF NOT EXISTS s3_checkpoints (object_key TEXT, etag TEXT, PRIMARY KEY (object_key, etag))")
     return conn
 
 class GenerateRequest(BaseModel):
@@ -60,6 +62,9 @@ def export():
     with connect() as conn:
         rows = conn.execute("SELECT payload FROM events ORDER BY rowid").fetchall()
     return Response("".join(p+"\n" for (p,) in rows), media_type="application/x-ndjson", headers={"Content-Disposition": "attachment; filename=cloudloom-synthetic.jsonl"})
+
+from .unified import router as unified_router
+app.include_router(unified_router)
 
 # Serve Frontend SPA
 dist_dir = Path(__file__).parent / "dist"
