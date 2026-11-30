@@ -18,6 +18,9 @@ export const CloudSources: React.FC = () => {
   const [scenario, setScenario] = useState('privilege_escalation');
   const [count, setCount] = useState(20);
   const [maxObjects, setMaxObjects] = useState(10);
+  const {data: job, refetch: refreshJob} = useQuery({queryKey: ['job'], queryFn: api.getIngestionStatus, refetchInterval: 5000});
+  const [interval, setInterval] = useState(300);
+  const [jobWorking, setJobWorking] = useState(false);
   const [working, setWorking] = useState(false);
   const [result, setResult] = useState<IngestResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -36,6 +39,14 @@ export const CloudSources: React.FC = () => {
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : 'Ingestion failed');
     } finally {setWorking(false);}
+  };
+  const control = async (action: 'start' | 'pause' | 'resume' | 'stop') => {
+    setJobWorking(true); setError(null);
+    try {
+      await api.controlIngestion({action, mode, provider, scenario, count, max_objects: maxObjects, interval_seconds: interval});
+      await refreshJob();
+    } catch (exc) { setError(exc instanceof Error ? exc.message : 'Could not control ingestion'); }
+    finally {setJobWorking(false);}
   };
   const realRequired = mode === 'real' || mode === 'both';
   const synthRequired = mode === 'synthetic' || mode === 'both';
@@ -123,6 +134,30 @@ export const CloudSources: React.FC = () => {
           </button>
           <span className="text-xs text-slate-500">No unapproved AWS setup or deployment is performed.</span>
         </div>
+      </div>
+
+      <div className="bg-white dark:bg-[#121927] border border-slate-200 dark:border-slate-800 rounded-lg p-5 space-y-3">
+        <div className="flex flex-wrap justify-between gap-3 items-center">
+          <div><h2 className="text-sm font-semibold text-slate-900 dark:text-white">Scheduled / Continuous Polling</h2>
+            <p className="text-xs mt-1 text-slate-500">Optional. Each cycle uses the source selection above. Background polling stops on server restart.</p></div>
+          <span className="text-xs font-semibold text-blue-600">Status: {job?.state ?? 'unknown'}</span>
+        </div>
+        <div className="flex flex-wrap items-end gap-3">
+          <label className="text-xs text-slate-500">Interval (seconds, min 60)
+            <input type="number" min={60} max={86400} value={interval} onChange={e => setInterval(Number(e.target.value))}
+              className="mt-1 block w-36 border rounded p-2 dark:bg-slate-900 dark:text-white"/>
+          </label>
+          <button onClick={() => control('start')} disabled={!enabled || jobWorking || job?.state === 'running' || job?.state === 'paused' || interval < 60 || interval > 86400}
+            className="text-xs rounded bg-blue-600 text-white px-3 py-2 disabled:opacity-40">Start recurring</button>
+          <button onClick={() => control('pause')} disabled={jobWorking || job?.state !== 'running'}
+            className="text-xs rounded border dark:border-slate-700 px-3 py-2 disabled:opacity-40">Pause</button>
+          <button onClick={() => control('resume')} disabled={jobWorking || job?.state !== 'paused'}
+            className="text-xs rounded border dark:border-slate-700 px-3 py-2 disabled:opacity-40">Resume</button>
+          <button onClick={() => control('stop')} disabled={jobWorking || (job?.state !== 'running' && job?.state !== 'paused')}
+            className="text-xs rounded border border-rose-400 text-rose-600 px-3 py-2 disabled:opacity-40">Stop</button>
+        </div>
+        {job?.last_run && <p className="text-xs text-slate-500">Last cycle: {new Date(job.last_run).toLocaleString()}, records stored: {job.last_result?.count ?? 0}</p>}
+        {job?.last_error && <p className="text-xs text-rose-600">Last cycle error: {job.last_error}</p>}
       </div>
 
       {error && <div role="alert" className="rounded border border-rose-300 p-4 text-sm text-rose-700 dark:text-rose-300 flex gap-2"><AlertCircle className="w-4 h-4 shrink-0"/>{error}</div>}

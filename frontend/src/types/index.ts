@@ -36,6 +36,8 @@ export interface EventItem {
 }
 
 export interface StatsResponse {
+  synthetic?: number;
+  real?: number;
   total: number;
   review: number;
   informational: number;
@@ -125,3 +127,6 @@ export type IncidentRecord = {
   dataset_id: string;
   risk_score: number;
 };
+
+export type JobControl = IngestRequest & {action: 'start' | 'pause' | 'resume' | 'stop'; interval_seconds: number};
+export type JobStatus = {state: 'running' | 'paused' | 'stopping' | 'stopped'; mode: string | null; interval_seconds: number | null; last_run: string | null; last_error: string | null; last_result: IngestResponse | null};

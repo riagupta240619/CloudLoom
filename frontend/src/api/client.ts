@@ -1,4 +1,4 @@
-import { StatsResponse, EventItem, GenerateRequest, GenerateResponse, HealthResponse, SourceStatus, IngestRequest, IngestResponse, DatasetRecord, IncidentRecord } from '../types';
+import { StatsResponse, EventItem, GenerateRequest, GenerateResponse, HealthResponse, SourceStatus, IngestRequest, IngestResponse, DatasetRecord, IncidentRecord, JobControl, JobStatus } from '../types';
 
 const BASE_URL = '';
 
@@ -41,6 +41,10 @@ export const api = {
   }),
   getDatasets: (): Promise<DatasetRecord[]> => fetchJson<DatasetRecord[]>('/api/datasets'),
   getIncidents: (): Promise<IncidentRecord[]> => fetchJson<IncidentRecord[]>('/api/incidents'),
+  getIngestionStatus: (): Promise<JobStatus> => fetchJson<JobStatus>('/api/ingestion/status'),
+  controlIngestion: (data: JobControl): Promise<JobStatus> => fetchJson<JobStatus>('/api/ingestion/control', {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data)
+  }),
   datasetDownload: (id: string): string => `/api/datasets/${encodeURIComponent(id)}/download`,
   datasetManifest: (id: string): string => `/api/datasets/${encodeURIComponent(id)}/manifest`,
   publishDataset: (id: string): Promise<{download_url: string; expires_in: number}> => fetchJson(`/api/datasets/${encodeURIComponent(id)}/publish`, {method: 'POST'}),
