@@ -76,6 +76,14 @@ class UnifiedPipelineTests(unittest.TestCase):
         self.assertEqual(result.json()["duplicates"], 1)
         self.assertEqual(self.client.get("/api/stats").json()["total"], 1)
 
+    def test_same_native_id_can_exist_in_real_and_synthetic_sources(self):
+        with patch.object(unified, "_fetch_synthetic", return_value=[self.fake]), patch.object(
+                unified, "_read_real", return_value=([dict(self.fake)], [("AWSLogs/mixed.json.gz", "etag3")], [])):
+            response = self.client.post("/api/ingest", json={"mode": "both"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["count"], 2)
+        self.assertEqual(self.client.get("/api/stats").json()["real"], 1)
+
     def test_redacts_sensitive_fields(self):
         event = dict(self.fake, requestParameters={"password": "test-value",
                                                    "nested": {"sessionToken": "private-value"}})

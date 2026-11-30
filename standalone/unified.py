@@ -63,6 +63,8 @@ def _redact(value):
 def normalize(event: dict, origin: str, dataset: str, provider: str = "aws") -> dict:
     if not isinstance(event, dict) or not event:
         raise ValueError("Event must be a non-empty JSON object")
+    if origin not in ("synthetic", "real_aws"):
+        raise ValueError("Unrecognized telemetry provenance")
     safe = _redact(event)
     source_event_id = safe.get("eventID") or safe.get("id") or safe.get("insertId")
     if not source_event_id:
@@ -241,9 +243,26 @@ def perform_ingest(request: IngestRequest) -> dict:
             if not normalized:
                 return {"dataset_id": None, "count": 0, "duplicates": 0, "errors": errors,
                         "message": "No new CloudTrail records found"}
-            results = _analyze(normalized)
+            # Deduplicate before CloudGuardian's stateful correlation engine.
+            # The source-native eventID remains intact in the exported JSONL.
+            accepted = []
+            seen = set()
+            for event in normalized:
+                item_id = event["metadata"]["origin"] + ":" + event["eventID"]
+                if item_id in seen:
+                    continue
+                seen.add(item_id)
+                if not conn.execute("SELECT 1 FROM events WHERE id=?", (item_id,)).fetchone():
+                    accepted.append(event)
+            if not accepted:
+                for key, etag in checkpoints:
+                    conn.execute("INSERT OR REPLACE INTO s3_checkpoints VALUES(?,?)", (key, etag))
+                return {"dataset_id": None, "count": 0, "duplicates": len(normalized),
+                        "errors": errors, "synthetic_received": len(synthetic),
+                        "real_received": len(real), "message": "All events already processed"}
+            results = _analyze(accepted)
             inserted = 0
-            for event, verdict in zip(normalized, results):
+            for event, verdict in zip(accepted, results):
                 event["metadata"]["guardian"] = {"incident_id": verdict.get("incident_id"),
                                                   "risk_score": verdict.get("risk_score", 0),
                                                   "status": verdict.get("status")}
@@ -252,7 +271,7 @@ def perform_ingest(request: IngestRequest) -> dict:
                     raise HTTPException(502, "Invalid CloudGuardian verdict")
                 cur = conn.execute(
                     "INSERT OR IGNORE INTO events(id,dataset,status,reason,payload) VALUES(?,?,?,?,?)",
-                    (event["eventID"], dataset, status, str(verdict.get("reason", "Analyzed by CloudGuardian")),
+                    (event["metadata"]["origin"] + ":" + event["eventID"], dataset, status, str(verdict.get("reason", "Analyzed by CloudGuardian")),
                      json.dumps(event, ensure_ascii=False, default=str)))
                 inserted += cur.rowcount
             for key, etag in checkpoints:
