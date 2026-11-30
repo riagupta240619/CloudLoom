@@ -16,6 +16,40 @@ For the detailed design (data contracts, ID scheme, failure handling, reconcilia
 
 ---
 
+## Bring your own AWS account — XDR developer quick start
+
+CloudLoom is XDR-agnostic. Each authorized developer or team can run an independent installation using their own AWS account, credentials, CloudTrail bucket and export destination. No maintainer AWS account or shared credentials are required. Synthetic-only operation requires no AWS account.
+
+1. Obtain repository access (including the pinned submodules), install Git and Docker, and follow section 2.
+2. For real telemetry, use an authorized AWS account with billing controls, an existing CloudTrail trail and private S3 destination. Follow section 3 and the AWS integration guide. AWS storage, requests and additional trail features may incur charges.
+3. Configure your own named AWS CLI profile, preferably temporary credentials or SSO where available. Keep credentials in the local AWS credential store; never commit them or share them with other developers. Set the region, bucket, prefix and profile in your local .env.
+4. Start the AWS Compose overlay, check /health and /api/sources/status, then run a small real ingestion to verify actual access. A configured status alone does not prove connectivity.
+5. In Cloud Sources choose Synthetic only, Real AWS only, or Both. Inspect events and download a dataset before connecting your XDR.
+
+### Integrating any XDR
+
+| Delivery option | How to consume | Availability |
+|---|---|---|
+| File handoff | Download JSONL from Datasets or Export Centre and import into your XDR | Available now |
+| Private S3 | Publish a dataset to your own approved export bucket/prefix; configure your XDR S3 reader to retrieve it | Available, opt-in |
+| Local REST API | Poll dataset IDs and download each new dataset once | Available on loopback; remote access requires hardening |
+
+For S3 delivery, use a separate private export location from the CloudTrail input. Configure `ALLOW_S3_PUBLISH=true`, `AWS_EXPORT_BUCKET` and `AWS_EXPORT_PREFIX` in .env and grant only the necessary write permissions to the publisher and read permissions to the XDR identity. Keep public access blocked. Recreate the service with the AWS overlay after configuration changes. Publish explicitly via the dataset UI or `POST /api/datasets/{id}/publish`. Automatic publishing after scheduled ingestion is not currently implemented. Do not share AWS access keys; use scoped identities or the supported short-lived download links.
+
+For local API consumption, an XDR developer can discover datasets using `GET /api/datasets`, retrieve `GET /api/datasets/{id}/manifest`, and download `GET /api/datasets/{id}/download?format=jsonl`. For a one-time catalogue export:
+
+```powershell
+curl.exe -o synthetic.jsonl "http://localhost:8080/api/export?format=jsonl&origin=synthetic"
+curl.exe -o real-aws.jsonl "http://localhost:8080/api/export?format=jsonl&origin=real_aws"
+curl.exe -o combined.jsonl "http://localhost:8080/api/export?format=jsonl&origin=all"
+```
+
+The receiving XDR should parse one JSON record per line, preserve `metadata.origin` (synthetic or real_aws), map event identifiers, timestamps and actions to its own schema, verify manifest checksums where applicable, and checkpoint processed dataset IDs. Use origin plus event ID for deduplication. Keep simulated detections separate from real incidents. Validate field mappings and detection compatibility with the receiving team; CloudLoom does not install or configure an external XDR.
+
+**Security boundary:** the current API is unauthenticated and loopback-only. Do not expose port 8080 or OpenSearch publicly. Remote API delivery requires authentication, TLS and network restrictions. Each installation owns its own data and configuration; this is not a hosted multi-tenant service. A graphical AWS onboarding wizard, persistent delivery queue and automated XDR publishing are future enhancements, not current features.
+
+---
+
 ## 1. Architecture
 
 ```text
