@@ -29,3 +29,16 @@ jobs:
         working-directory: frontend
       - run: npm run build
         working-directory: frontend
+
+  compose-config:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Validate the full Docker Compose service graph
+        env:
+          SYNTHOSEC_API_KEY: ci-test-key-not-for-production
+          BRIDGE_TOKEN: ci-test-key-not-for-production-12345678
+          JWT_SECRET_KEY: ci-test-key-not-for-production-12345678
+        run: docker compose -f compose.yaml config --quiet
