@@ -103,7 +103,7 @@ export const CloudSources: React.FC = () => {
             </label>
             <label className="text-xs text-slate-600 dark:text-slate-300">3. Security scenario
               <select value={scenario} onChange={e => setScenario(e.target.value)} className="block mt-2 w-full p-2 rounded border dark:bg-slate-900 dark:text-white">
-                {SCENARIOS[provider].map(x => <option key={x} value={x}>{x.replaceAll('_', ' ')}</option>)}
+                {SCENARIOS[provider].map(x => <option key={x} value={x}>{x.replace(/_/g, ' ')}</option>)}
               </select>
             </label>
             <label className="text-xs text-slate-600 dark:text-slate-300">4. Synthetic event count (5–200)
