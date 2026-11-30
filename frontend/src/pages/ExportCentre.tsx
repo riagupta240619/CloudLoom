@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Download, FileJson, Terminal, Trash2, Check, Copy, AlertTriangle } from 'lucide-react';
+import { Download, FileJson, FileSpreadsheet, Terminal, Trash2, Check, Copy } from 'lucide-react';
 import { api } from '../api/client';
+import { ExportFormat, ExportOrigin } from '../types';
 import { useQueryClient } from '@tanstack/react-query';
 import { Modal } from '../components/common/Modal';
 
@@ -9,8 +10,12 @@ export const ExportCentre: React.FC = () => {
   const [showClearModal, setShowClearModal] = useState(false);
   const [isClearing, setIsClearing] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [clearError, setClearError] = useState<string | null>(null);
+  const [origin, setOrigin] = useState<ExportOrigin>('all');
+  const fileBase = origin === 'all' ? 'cloudloom-all-sources' : `cloudloom-${origin.replace('_', '-')}`;
+  const exportLink = (format: ExportFormat) => api.getExportUrl(format, origin);
 
-  const curlSnippet = `curl -O http://localhost:8080/api/export`;
+  const curlSnippet = `curl -OJ "http://localhost:8080${exportLink('csv')}"`;
 
   const copySnippet = () => {
     navigator.clipboard.writeText(curlSnippet);
@@ -20,12 +25,15 @@ export const ExportCentre: React.FC = () => {
 
   const handleClear = async () => {
     setIsClearing(true);
+    setClearError(null);
     try {
       await api.clearEvents();
-      queryClient.invalidateQueries({ queryKey: ['stats'] });
-      queryClient.invalidateQueries({ queryKey: ['events'] });
+      await Promise.all(['stats', 'events', 'datasets', 'incidents', 'reconciliation'].map(key =>
+        queryClient.invalidateQueries({ queryKey: [key] })));
       setShowClearModal(false);
-    } catch (_) {}
+    } catch (err) {
+      setClearError(err instanceof Error ? err.message : 'Could not clear the catalogue');
+    }
     setIsClearing(false);
   };
 
@@ -38,7 +46,7 @@ export const ExportCentre: React.FC = () => {
           Export Centre & Data Lifecycle
         </h1>
         <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-          Export synthetic telemetry records in standard cloud formats or reset your local environment.
+          Export catalogued telemetry (synthetic and real AWS, always labelled by origin) as JSONL, JSON or CSV, or reset the local catalogue.
         </p>
       </div>
 
@@ -50,20 +58,38 @@ export const ExportCentre: React.FC = () => {
               <FileJson className="w-6 h-6" />
             </div>
             <div>
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Download JSONL Dataset</h2>
-              <p className="text-xs text-slate-500">Standard newline-delimited JSON format</p>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Download Telemetry Export</h2>
+              <p className="text-xs text-slate-500">JSONL, JSON array or flattened CSV</p>
             </div>
           </div>
           <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-            Outputs every recorded synthetic AWS CloudTrail event in chronological order. Ready to ingest into Splunk, Wazuh, Elastic, or Microsoft Sentinel.
+            Outputs every catalogued event in ingestion order. JSONL and JSON keep the full CloudTrail payload with provenance metadata; CSV flattens key fields for spreadsheets.
           </p>
-          <a
-            href={api.getExportUrl()}
-            download
-            className="inline-flex items-center gap-2 px-4 py-2 rounded text-xs font-semibold bg-portal-azure hover:bg-portal-azureHover text-white shadow-sm"
-          >
-            <Download className="w-4 h-4" /> Download cloudloom-synthetic.jsonl
-          </a>
+          <label className="block text-xs text-slate-600 dark:text-slate-300">Source
+            <select value={origin} onChange={e => setOrigin(e.target.value as ExportOrigin)}
+              className="block mt-1 w-full p-2 rounded border dark:bg-slate-900 dark:text-white">
+              <option value="all">All sources</option>
+              <option value="synthetic">Synthetic (SynthoSec) only</option>
+              <option value="real_aws">Real AWS (CloudTrail S3) only</option>
+            </select>
+          </label>
+          <div className="flex flex-wrap gap-2">
+            <a
+              href={exportLink('jsonl')}
+              download
+              className="inline-flex items-center gap-2 px-4 py-2 rounded text-xs font-semibold bg-portal-azure hover:bg-portal-azureHover text-white shadow-sm"
+            >
+              <Download className="w-4 h-4" /> {fileBase}.jsonl
+            </a>
+            <a href={exportLink('json')} download
+              className="inline-flex items-center gap-2 px-3 py-2 rounded text-xs font-semibold border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800">
+              <FileJson className="w-4 h-4" /> JSON
+            </a>
+            <a href={exportLink('csv')} download
+              className="inline-flex items-center gap-2 px-3 py-2 rounded text-xs font-semibold border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800">
+              <FileSpreadsheet className="w-4 h-4" /> CSV
+            </a>
+          </div>
         </div>
 
         {/* cURL Automation Card */}
@@ -97,11 +123,12 @@ export const ExportCentre: React.FC = () => {
         <div>
           <h2 className="text-sm font-bold text-rose-900 dark:text-rose-300 flex items-center gap-1.5">
             <Trash2 className="w-4 h-4" />
-            Reset Local Telemetry Database
+            Reset Local Telemetry Catalogue
           </h2>
           <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-            Erase all synthetic events and start fresh with an empty baseline.
+            Empties the CloudLoom catalogue (events, datasets, S3 checkpoints). CloudGuardian's OpenSearch telemetry is kept and can be re-catalogued from System Health.
           </p>
+          {clearError && <p role="alert" className="text-xs text-rose-600 mt-1">{clearError}</p>}
         </div>
         <button
           type="button"
@@ -117,7 +144,7 @@ export const ExportCentre: React.FC = () => {
         isOpen={showClearModal}
         onClose={() => setShowClearModal(false)}
         title="Confirm Telemetry Reset"
-        description="Permanently delete all generated events from local SQLite database"
+        description="Remove all catalogued events from the local SQLite database"
         footer={
           <>
             <button
@@ -139,7 +166,7 @@ export const ExportCentre: React.FC = () => {
         }
       >
         <p className="text-xs text-slate-600 dark:text-slate-300">
-          This operation will delete all synthesized records from your local database file (<code className="font-mono">cloudloom.db</code>). This action cannot be undone.
+          This removes every catalogued synthetic and real AWS record, dataset and S3 checkpoint from <code className="font-mono">cloudloom.db</code>. Documents already analysed by CloudGuardian remain in OpenSearch; use System Health → Re-catalogue to restore them. With checkpoints cleared, the next real AWS run re-reads S3 objects and skips duplicates.
         </p>
       </Modal>
     </div>

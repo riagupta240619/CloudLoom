@@ -109,6 +109,7 @@ export type IngestResponse = {
   message?: string;
   synthetic_received?: number;
   real_received?: number;
+  persisted_with_warnings?: number;
 };
 export type DatasetRecord = {
   dataset_id: string;
@@ -119,6 +120,7 @@ export type DatasetRecord = {
   errors?: string[];
   scenario?: string;
   source?: string;
+  recovered?: boolean;
 };
 export type IncidentRecord = {
   incident_id: string;
@@ -131,4 +133,23 @@ export type IncidentRecord = {
 };
 
 export type JobControl = IngestRequest & {action: 'start' | 'pause' | 'resume' | 'stop'; interval_seconds: number};
-export type JobStatus = {state: 'running' | 'paused' | 'stopping' | 'stopped'; mode: string | null; interval_seconds: number | null; last_run: string | null; last_error: string | null; last_result: IngestResponse | null};
+export type JobStatus = {state: 'running' | 'paused' | 'stopping' | 'stopped'; mode: string | null; interval_seconds: number | null; last_run: string | null; last_error: string | null; last_result: IngestResponse | null; next_run?: string | null; runs?: number};
+export type ExportFormat = 'jsonl' | 'json' | 'csv';
+export type ExportOrigin = 'all' | 'synthetic' | 'real_aws';
+export type ReconciliationSource = {
+  catalogue: number;
+  opensearch: number;
+  missing_from_catalogue: number;
+  missing_from_opensearch: number;
+  missing_from_catalogue_sample: string[];
+  missing_from_opensearch_sample: string[];
+};
+export type ReconciliationReport = {
+  consistent: boolean;
+  checked_at: string;
+  catalogue_total: number;
+  opensearch_total: number;
+  local_only_events: number;
+  sources: Record<'synthetic' | 'real_aws', ReconciliationSource>;
+};
+export type RecoveryResult = {recovered: number; unrecoverable: number; unrecoverable_sample: string[]; datasets: string[]; after: ReconciliationReport};

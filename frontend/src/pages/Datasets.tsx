@@ -1,6 +1,6 @@
 import React, {useState} from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Database, Download, RefreshCw, FileJson } from 'lucide-react';
+import { Database, Download, RefreshCw, FileJson, FileSpreadsheet } from 'lucide-react';
 import { api } from '../api/client';
 
 export const Datasets: React.FC = () => {
@@ -20,7 +20,7 @@ export const Datasets: React.FC = () => {
   return <div className="space-y-5 max-w-5xl mx-auto">
     <div className="flex items-center justify-between border-b pb-3 dark:border-slate-800">
       <div><h1 className="text-xl font-bold flex gap-2 items-center text-slate-900 dark:text-white"><Database className="w-5 h-5 text-blue-500"/>Telemetry Datasets</h1>
-      <p className="text-xs mt-1 text-slate-500">Complete batches, source provenance, Wazuh-compatible JSONL and SHA-256 manifests.</p></div>
+      <p className="text-xs mt-1 text-slate-500">Complete batches, source provenance, Wazuh-compatible JSONL (plus JSON/CSV) and SHA-256 manifests of the JSONL file.</p></div>
       <button onClick={() => refetch()} className="text-xs text-blue-600 flex gap-1 items-center"><RefreshCw className="w-4 h-4"/>Refresh</button>
     </div>
     <p className="text-xs text-slate-500">Optional S3 publishing requires deliberate AWS configuration and is disabled by default. Signed links expire after 15 minutes.</p>
@@ -34,11 +34,14 @@ export const Datasets: React.FC = () => {
           </tr></thead>
           <tbody>{datasets.map(d => <tr key={d.dataset_id} className="border-t border-slate-100 dark:border-slate-800 text-slate-700 dark:text-slate-200">
             <td className="p-3 font-mono">{d.dataset_id}</td>
-            <td className="p-3 font-semibold">{d.mode === 'both' ? 'REAL + SYNTHETIC' : d.mode.toUpperCase()}</td>
+            <td className="p-3 font-semibold">{d.mode === 'both' ? 'REAL + SYNTHETIC' : d.mode.toUpperCase()}
+              {d.recovered && <span className="block text-[10px] font-normal text-amber-600">re-catalogued from OpenSearch</span>}</td>
             <td className="p-3">{d.count} / {d.requested}</td>
             <td className="p-3">{new Date(d.created_at).toLocaleString()}</td>
             <td className="p-3 whitespace-nowrap">
               <a className="text-blue-600 inline-flex gap-1 items-center mr-3" href={api.datasetDownload(d.dataset_id)}><Download className="w-3.5 h-3.5"/>JSONL</a>
+              <a className="text-blue-600 inline-flex gap-1 items-center mr-3" href={api.datasetDownload(d.dataset_id, 'json')}><FileJson className="w-3.5 h-3.5"/>JSON</a>
+              <a className="text-blue-600 inline-flex gap-1 items-center mr-3" href={api.datasetDownload(d.dataset_id, 'csv')}><FileSpreadsheet className="w-3.5 h-3.5"/>CSV</a>
               <a className="text-blue-600 inline-flex gap-1 items-center" href={api.datasetManifest(d.dataset_id)} target="_blank" rel="noreferrer"><FileJson className="w-3.5 h-3.5"/>Manifest</a>
               <button disabled={publishing === d.dataset_id} onClick={() => publish(d.dataset_id)} className="ml-3 text-blue-600 underline disabled:opacity-40">
                 {publishing === d.dataset_id ? 'Publishing…' : 'Publish to private S3'}

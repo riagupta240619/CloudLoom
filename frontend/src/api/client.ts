@@ -1,4 +1,4 @@
-import { StatsResponse, EventItem, GenerateRequest, GenerateResponse, HealthResponse, SourceStatus, IngestRequest, IngestResponse, DatasetRecord, IncidentRecord, JobControl, JobStatus } from '../types';
+import { StatsResponse, EventItem, GenerateRequest, GenerateResponse, HealthResponse, SourceStatus, IngestRequest, IngestResponse, DatasetRecord, IncidentRecord, JobControl, JobStatus, ExportFormat, ExportOrigin, ReconciliationReport, RecoveryResult } from '../types';
 
 const BASE_URL = '';
 
@@ -43,7 +43,13 @@ export const api = {
       method: 'DELETE',
     }),
     
-  getExportUrl: (): string => `${BASE_URL}/api/export`,
+  getExportUrl: (format: ExportFormat = 'jsonl', origin: ExportOrigin = 'all'): string => {
+    const params = new URLSearchParams();
+    if (format !== 'jsonl') params.set('format', format);
+    if (origin !== 'all') params.set('origin', origin);
+    const query = params.toString();
+    return `${BASE_URL}/api/export${query ? `?${query}` : ''}`;
+  },
   getSourceStatus: (): Promise<SourceStatus> => fetchJson<SourceStatus>('/api/sources/status'),
   ingest: (data: IngestRequest): Promise<IngestResponse> => fetchJson<IngestResponse>('/api/ingest', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data)
@@ -54,7 +60,10 @@ export const api = {
   controlIngestion: (data: JobControl): Promise<JobStatus> => fetchJson<JobStatus>('/api/ingestion/control', {
     method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data)
   }),
-  datasetDownload: (id: string): string => `/api/datasets/${encodeURIComponent(id)}/download`,
+  datasetDownload: (id: string, format: ExportFormat = 'jsonl'): string =>
+    `/api/datasets/${encodeURIComponent(id)}/download${format === 'jsonl' ? '' : `?format=${format}`}`,
   datasetManifest: (id: string): string => `/api/datasets/${encodeURIComponent(id)}/manifest`,
+  getReconciliation: (): Promise<ReconciliationReport> => fetchJson<ReconciliationReport>('/api/reconciliation'),
+  recoverCatalogue: (): Promise<RecoveryResult> => fetchJson<RecoveryResult>('/api/reconciliation/recover', {method: 'POST'}),
   publishDataset: (id: string): Promise<{download_url: string; expires_in: number}> => fetchJson(`/api/datasets/${encodeURIComponent(id)}/publish`, {method: 'POST'}),
 };

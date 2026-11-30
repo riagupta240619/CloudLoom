@@ -1,4 +1,6 @@
-# CloudLoom local integration guide
+# Legacy: SynthoSec → Kafka → CloudGuardian prototype
+
+> **Superseded.** The supported setup is the Docker Compose stack described in the [README](../README.md) and [INTEGRATION_ARCHITECTURE.md](INTEGRATION_ARCHITECTURE.md), which calls CloudGuardian through `bridge/guardian.py` with no Kafka. This page documents only the optional `integration/publish.py` Kafka publisher. Submodules now live in `vendors/synthosec` and `vendors/cloudguardian`; `scripts/connect-repos.ps1` only initialises them.
 
 ## Repositories
 - SynthoSec: https://github.com/riagupta240619/Synthetic-Log-generator

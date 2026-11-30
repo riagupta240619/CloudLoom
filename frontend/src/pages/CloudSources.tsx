@@ -156,12 +156,16 @@ export const CloudSources: React.FC = () => {
           <button onClick={() => control('stop')} disabled={jobWorking || (job?.state !== 'running' && job?.state !== 'paused')}
             className="text-xs rounded border border-rose-400 text-rose-600 px-3 py-2 disabled:opacity-40">Stop</button>
         </div>
-        {job?.last_run && <p className="text-xs text-slate-500">Last cycle: {new Date(job.last_run).toLocaleString()}, records stored: {job.last_result?.count ?? 0}</p>}
+        {job?.state && job.state !== 'stopped' && job.interval_seconds && <p className="text-xs text-slate-500">
+          Mode: {job.mode} · every {job.interval_seconds}s · cycles completed: {job.runs ?? 0}
+          {job.next_run && job.state === 'running' ? ` · next cycle ≈ ${new Date(job.next_run).toLocaleTimeString()}` : ''}
+        </p>}
+        {job?.last_run && <p className="text-xs text-slate-500">Last cycle: {new Date(job.last_run).toLocaleString()}, records stored: {job.last_result?.count ?? 0}, duplicates skipped: {job.last_result?.duplicates ?? 0}{job.last_result?.message ? ` (${job.last_result.message})` : ''}</p>}
         {job?.last_error && <p className="text-xs text-rose-600">Last cycle error: {job.last_error}</p>}
       </div>
 
       {error && <div role="alert" className="rounded border border-rose-300 p-4 text-sm text-rose-700 dark:text-rose-300 flex gap-2"><AlertCircle className="w-4 h-4 shrink-0"/>{error}</div>}
-      {result && <div className="rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121927] p-4 text-sm space-y-2">
+      {result && <div role="status" className="rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121927] p-4 text-sm space-y-2">
         {(result.failed_count ?? 0) > 0 || result.errors.length > 0 ? (
           <div className="flex items-center gap-2 text-amber-600 font-semibold"><AlertCircle className="w-4 h-4"/>Ingestion completed with partial errors</div>
         ) : (
@@ -169,7 +173,8 @@ export const CloudSources: React.FC = () => {
         )}
         <p className="text-slate-600 dark:text-slate-300">
           {result.count} new records stored; {result.duplicates} duplicates skipped
-          {(result.failed_count ?? 0) > 0 ? `; ${result.failed_count} failed` : ''}.
+          {(result.failed_count ?? 0) > 0 ? `; ${result.failed_count} failed` : ''}
+          {(result.persisted_with_warnings ?? 0) > 0 ? `; ${result.persisted_with_warnings} stored with CloudGuardian warnings` : ''}.
           {' '}Synthetic received: {result.synthetic_received ?? 0}; real received: {result.real_received ?? 0}.
         </p>
         {result.dataset_id && <a className="text-blue-600 text-xs underline" href={api.datasetDownload(result.dataset_id)}>Download dataset JSONL</a>}

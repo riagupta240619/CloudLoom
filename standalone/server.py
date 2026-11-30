@@ -8,6 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from typing import Literal
 from .core import generate, classify
+from .exporting import ExportFormat, render, validate_origin
 
 app = FastAPI(title="CloudLoom")
 db = Path(os.getenv("CLOUDLOOM_DB", "output/cloudloom.db"))
@@ -59,7 +60,9 @@ def clear_events():
         conn.execute("DELETE FROM events")
         conn.execute("DELETE FROM datasets")
         conn.execute("DELETE FROM s3_checkpoints")
-    return {"status": "cleared"}
+    # Only the local CloudLoom catalogue is reset. CloudGuardian's OpenSearch
+    # telemetry is never deleted here; /api/reconciliation reports it.
+    return {"status": "cleared", "scope": "cloudloom_catalog", "opensearch": "retained"}
 
 @app.get("/api/stats")
 def stats():
@@ -73,10 +76,18 @@ def stats():
             "real": sum(x == "real_aws" for x in origins)}
 
 @app.get("/api/export")
-def export():
+def export(format: ExportFormat = "jsonl", origin: str | None = None):
+    """Export the catalogue as JSONL (default), a JSON array or CSV, optionally per source."""
+    origin = validate_origin(origin)
+    query = "SELECT payload, status, reason FROM events"
+    params: tuple = ()
+    if origin:
+        query += " WHERE json_extract(payload, '$.metadata.origin') = ?"
+        params = (origin,)
     with connect() as conn:
-        rows = conn.execute("SELECT payload FROM events ORDER BY rowid").fetchall()
-    return Response("".join(p+"\n" for (p,) in rows), media_type="application/x-ndjson", headers={"Content-Disposition": "attachment; filename=cloudloom-all-sources.jsonl"})
+        rows = conn.execute(query + " ORDER BY rowid", params).fetchall()
+    name = f"cloudloom-{origin.replace('_', '-')}" if origin else "cloudloom-all-sources"
+    return render(((json.loads(p), st, r) for p, st, r in rows), format, name)
 
 from .unified import router as unified_router
 app.include_router(unified_router)

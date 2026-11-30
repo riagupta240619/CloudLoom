@@ -22,6 +22,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
+from .exporting import ExportFormat, render
 from .server import connect
 
 logger = logging.getLogger("cloudloom.unified")
@@ -67,12 +68,15 @@ def _diagnostic_detail(
     }
 
 
+Scenario = Literal["privilege_escalation", "data_exposure", "defense_evasion",
+                   "secret_harvesting", "resource_destruction",
+                   "persistence_key", "firewall_breach"]
+
+
 class IngestRequest(BaseModel):
     mode: Literal["synthetic", "real", "both"] = "synthetic"
     provider: Literal["aws", "azure", "gcp"] = "aws"
-    scenario: Literal["privilege_escalation", "data_exposure", "defense_evasion",
-                      "secret_harvesting", "resource_destruction",
-                      "persistence_key", "firewall_breach"] = "privilege_escalation"
+    scenario: Scenario = "privilege_escalation"
     count: int = Field(20, ge=5, le=200)
     max_objects: int = Field(10, ge=1, le=25)
 
@@ -279,8 +283,28 @@ def _extract_upstream_detail(response: httpx.Response | None) -> tuple[str, str]
         return _redact_text(response.text), "analyze"
 
 
+def _bridge_failure(exc: Exception, origin: str, correlation_id: str) -> dict:
+    """Build a structured diagnostic for one failed CloudGuardian bridge call."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        upstream_detail, stage = _extract_upstream_detail(exc.response)
+        status_code = exc.response.status_code if exc.response is not None else 502
+        message = f"CloudGuardian ({origin}) failed with HTTP {status_code}: {upstream_detail or type(exc).__name__}"
+    else:
+        upstream_detail, stage, status_code = _redact_text(exc), "analyze", 502
+        message = f"CloudGuardian processing failed: {type(exc).__name__}"
+    return {"message": message, "service": f"cloudguardian:{origin}", "stage": stage,
+            "status_code": status_code, "upstream_detail": upstream_detail,
+            "exception_type": type(exc).__name__, "correlation_id": correlation_id}
+
+
 def _analyze(events: list[dict]) -> list[dict]:
-    """Route each event solely to the corresponding CloudGuardian process."""
+    """Route each event solely to the corresponding CloudGuardian process.
+
+    A failed chunk no longer discards verdicts for chunks CloudGuardian has
+    already persisted to OpenSearch: those events are returned so CloudLoom
+    can catalogue them, and the failed chunk is reported per event. The call
+    only raises when no event at all was processed.
+    """
     if not events:
         return []
     correlation_id = _CORRELATION_ID.get() or uuid.uuid4().hex[:12]
@@ -291,74 +315,58 @@ def _analyze(events: list[dict]) -> list[dict]:
     secret = os.getenv("BRIDGE_TOKEN", "")
     if len(secret) < 32:
         raise HTTPException(503, "CloudGuardian bridge is not configured securely")
-    results = [None] * len(events)
+    results: list[dict | None] = [None] * len(events)
     processed_so_far = 0
-    current_origin = "unknown"
-    try:
-        with httpx.Client(timeout=180) as client:
-            for origin, endpoint in servers.items():
-                current_origin = origin
-                selected = [(i, event) for i, event in enumerate(events)
-                            if event.get("metadata", {}).get("origin") == origin]
-                if not selected:
-                    continue
-                if not endpoint:
-                    raise HTTPException(503, "CloudGuardian source bridge is not configured")
-                headers = {"X-Bridge-Token": secret}
-                if correlation_id:
-                    headers["X-Correlation-ID"] = correlation_id
-                for offset in range(0, len(selected), 40):
-                    chunk = selected[offset:offset + 40]
-                    response = client.post(
-                        f"{endpoint}/analyze",
-                        json={"events": [event for _, event in chunk]},
-                        headers=headers,
-                    )
-                    response.raise_for_status()
-                    verdicts = response.json()["results"]
-                    if len(verdicts) != len(chunk):
-                        raise ValueError("CloudGuardian result length mismatch")
-                    for (index, _), verdict in zip(chunk, verdicts):
-                        results[index] = verdict
-                        if verdict.get("ok", True) and verdict.get("status") != "error":
-                            processed_so_far += 1
-        if any(result is None for result in results):
-            raise ValueError("Missing CloudGuardian analysis verdict")
-        return results
-    except httpx.HTTPStatusError as exc:
-        logger.exception("CloudGuardian HTTPStatusError correlation_id=%s origin=%s", correlation_id, current_origin)
-        upstream_detail, stage = _extract_upstream_detail(exc.response)
-        status_code = exc.response.status_code if exc.response is not None else 502
-        raise HTTPException(
-            502,
-            detail=_diagnostic_detail(
-                f"CloudGuardian ({current_origin}) failed with HTTP {status_code}: {upstream_detail or type(exc).__name__}",
-                service=f"cloudguardian:{current_origin}",
-                stage=stage,
-                status_code=status_code,
-                upstream_detail=upstream_detail,
-                exception_type=type(exc).__name__,
-                correlation_id=correlation_id,
-                processed_count=processed_so_far,
-                failed_count=len(events) - processed_so_far,
-            ),
-        ) from exc
-    except (httpx.HTTPError, ValueError, KeyError) as exc:
-        logger.exception("CloudGuardian processing failed correlation_id=%s origin=%s", correlation_id, current_origin)
-        raise HTTPException(
-            502,
-            detail=_diagnostic_detail(
-                f"CloudGuardian processing failed: {type(exc).__name__}",
-                service=f"cloudguardian:{current_origin}",
-                stage="analyze",
-                status_code=502,
-                upstream_detail=str(exc),
-                exception_type=type(exc).__name__,
-                correlation_id=correlation_id,
-                processed_count=processed_so_far,
-                failed_count=len(events) - processed_so_far,
-            ),
-        ) from exc
+    first_failure: dict | None = None
+    with httpx.Client(timeout=180) as client:
+        for origin, endpoint in servers.items():
+            selected = [(i, event) for i, event in enumerate(events)
+                        if event.get("metadata", {}).get("origin") == origin]
+            if not selected:
+                continue
+            if not endpoint:
+                raise HTTPException(503, "CloudGuardian source bridge is not configured")
+            headers = {"X-Bridge-Token": secret}
+            if correlation_id:
+                headers["X-Correlation-ID"] = correlation_id
+            failure: dict | None = None
+            for offset in range(0, len(selected), 40):
+                chunk = selected[offset:offset + 40]
+                if failure is None:
+                    try:
+                        response = client.post(
+                            f"{endpoint}/analyze",
+                            json={"events": [event for _, event in chunk]},
+                            headers=headers,
+                        )
+                        response.raise_for_status()
+                        verdicts = response.json()["results"]
+                        if len(verdicts) != len(chunk):
+                            raise ValueError("CloudGuardian result length mismatch")
+                        for (index, _), verdict in zip(chunk, verdicts):
+                            results[index] = verdict
+                            if verdict.get("ok", True) and verdict.get("status") != "error":
+                                processed_so_far += 1
+                        continue
+                    except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+                        logger.exception("CloudGuardian chunk failed correlation_id=%s origin=%s",
+                                         correlation_id, origin)
+                        failure = _bridge_failure(exc, origin, correlation_id)
+                        first_failure = first_failure or failure
+                # Failed chunk, or remaining chunks of a source after a failure.
+                for index, _ in chunk:
+                    results[index] = {"ok": False, "status": "error", "stage": failure["stage"],
+                                      "reason": failure["message"], "incident_id": None,
+                                      "risk_score": 0, "event_persisted": False}
+    if processed_so_far == 0 and first_failure is not None and             not any(r and r.get("event_persisted") for r in results):
+        raise HTTPException(502, detail={**first_failure, "processed_count": 0,
+                                         "failed_count": len(events)})
+    if any(result is None for result in results):
+        raise HTTPException(502, detail=_diagnostic_detail(
+            "Missing CloudGuardian analysis verdict", service="cloudguardian", stage="analyze",
+            status_code=502, exception_type="ValueError", correlation_id=correlation_id,
+            processed_count=processed_so_far, failed_count=len(events) - processed_so_far))
+    return results  # type: ignore[return-value]
 
 
 def perform_ingest(request: IngestRequest) -> dict:
@@ -405,8 +413,25 @@ def perform_ingest(request: IngestRequest) -> dict:
             inserted = 0
             failed_count = 0
             failed_real = False
+            persisted_with_warnings = 0
             for event, verdict in zip(accepted, results):
-                if verdict.get("ok") is False or verdict.get("status") == "error":
+                failed = verdict.get("ok") is False or verdict.get("status") == "error"
+                if failed and verdict.get("event_persisted") and \
+                        verdict.get("verdict_status") in ("review", "informational"):
+                    # CloudGuardian stored the event document but a later step
+                    # (e.g. the incident write) failed. Catalogue it so SQLite
+                    # and OpenSearch stay consistent, and surface the warning.
+                    persisted_with_warnings += 1
+                    warning = (f"{verdict.get('stage', 'analyze')}: "
+                               f"{_redact_text(verdict.get('reason', 'CloudGuardian error'))}")
+                    errors.append(f"Stored {event['eventID']} with warning ({warning})")
+                    event["metadata"]["guardian"] = {"incident_id": verdict.get("incident_id"),
+                                                      "risk_score": verdict.get("risk_score", 0),
+                                                      "status": verdict["verdict_status"],
+                                                      "warning": warning}
+                    verdict = {**verdict, "status": verdict["verdict_status"],
+                               "reason": f"Persisted by CloudGuardian with warning: {warning}"}
+                elif failed:
                     failed_count += 1
                     if event["metadata"]["origin"] == "real_aws":
                         failed_real = True
@@ -415,9 +440,10 @@ def perform_ingest(request: IngestRequest) -> dict:
                         f"{_redact_text(verdict.get('reason', 'CloudGuardian error'))}"
                     )
                     continue
-                event["metadata"]["guardian"] = {"incident_id": verdict.get("incident_id"),
-                                                  "risk_score": verdict.get("risk_score", 0),
-                                                  "status": verdict.get("status")}
+                else:
+                    event["metadata"]["guardian"] = {"incident_id": verdict.get("incident_id"),
+                                                      "risk_score": verdict.get("risk_score", 0),
+                                                      "status": verdict.get("status")}
                 status = verdict.get("status", "informational")
                 if status not in ("review", "informational"):
                     failed_count += 1
@@ -451,8 +477,10 @@ def perform_ingest(request: IngestRequest) -> dict:
                           len(normalized), inserted, json.dumps({"errors": errors, "source": request.provider,
                                                                  "scenario": request.scenario,
                                                                  "failed_count": failed_count,
+                                                                 "persisted_with_warnings": persisted_with_warnings,
                                                                  "correlation_id": correlation_id})))
         return {"dataset_id": dataset, "count": inserted, "failed_count": failed_count,
+                "persisted_with_warnings": persisted_with_warnings,
                 "duplicates": len(normalized) - inserted - failed_count, "errors": errors,
                 "correlation_id": correlation_id,
                 "synthetic_received": len(synthetic), "real_received": len(real)}
@@ -466,7 +494,7 @@ def sources_status():
     flags = _configured()
     return {"synthetic": {"configured": flags["synthetic"], "provider": "SynthoSec"},
             "real": {"configured": flags["real"], "bucket": os.getenv("AWS_CLOUDTRAIL_BUCKET", "") if flags["real"] else None,
-                     "prefix": os.getenv("AWS_CLOUDTRAIL_PREFIX", "") if flags["real"] else None},
+                     "prefix": os.getenv("AWS_CLOUDTRAIL_PREFIX", "").strip("/") if flags["real"] else None},
             "guardian": {"configured": flags["guardian"]}}
 
 
@@ -505,11 +533,18 @@ def manifest(dataset_id: str):
 
 
 @router.get("/datasets/{dataset_id}/download")
-def dataset_download(dataset_id: str):
-    (_, _, _), events = _dataset(dataset_id)
-    data = "".join(json.dumps(x, ensure_ascii=False, separators=(",", ":")) + "\n" for x in events)
-    return Response(content=data, media_type="application/x-ndjson",
-                    headers={"Content-Disposition": f'attachment; filename="{dataset_id}.jsonl"'})
+def dataset_download(dataset_id: str, format: ExportFormat = "jsonl"):
+    """JSONL (default; matches the manifest SHA-256), JSON array or CSV."""
+    if format == "jsonl":
+        (_, _, _), events = _dataset(dataset_id)
+        data = "".join(json.dumps(x, ensure_ascii=False, separators=(",", ":")) + "\n" for x in events)
+        return Response(content=data, media_type="application/x-ndjson",
+                        headers={"Content-Disposition": f'attachment; filename="{dataset_id}.jsonl"'})
+    _dataset(dataset_id)  # 404 for unknown datasets
+    with connect() as conn:
+        rows = conn.execute("SELECT payload, status, reason FROM events WHERE dataset=? ORDER BY rowid",
+                            (dataset_id,)).fetchall()
+    return render(((json.loads(p), st, r) for p, st, r in rows), format, dataset_id)
 
 
 @router.post("/datasets/{dataset_id}/publish")
@@ -527,7 +562,7 @@ def publish(dataset_id: str):
     s3 = boto3.client("s3", region_name=os.getenv("AWS_REGION", "ap-south-1"))
     bucket = os.environ["AWS_EXPORT_BUCKET"]
     key = f"{prefix}/{dataset_id}.jsonl"
-    payload = dataset_download(dataset_id).body
+    payload = dataset_download(dataset_id, "jsonl").body
     try:
         s3.put_object(Bucket=bucket, Key=key, Body=payload, ServerSideEncryption="AES256",
                       ContentType="application/x-ndjson")
@@ -573,13 +608,174 @@ def incidents():
     return list(found.values())
 
 
+# ---------------------------------------------------------------------------
+# SQLite catalogue <-> CloudGuardian OpenSearch reconciliation.
+# Read-only by default. Recovery only ADDS catalogue rows for documents that
+# CloudGuardian already persisted; nothing is ever deleted from either store.
+# ---------------------------------------------------------------------------
+GUARDIAN_ORIGINS = ("synthetic", "real_aws")
+
+
+def _guardian_endpoints() -> tuple[dict[str, str], dict[str, str]]:
+    secret = os.getenv("BRIDGE_TOKEN", "")
+    if len(secret) < 32:
+        raise HTTPException(503, "CloudGuardian bridge is not configured securely")
+    servers = {"synthetic": os.getenv("GUARDIAN_SYNTH_URL", "").rstrip("/"),
+               "real_aws": os.getenv("GUARDIAN_REAL_URL", "").rstrip("/")}
+    if not all(servers.values()):
+        raise HTTPException(503, "CloudGuardian source bridge is not configured")
+    return servers, {"X-Bridge-Token": secret}
+
+
+def _catalogue_ids(conn) -> tuple[dict[str, set[str]], int]:
+    found: dict[str, set[str]] = {origin: set() for origin in GUARDIAN_ORIGINS}
+    local_only = 0
+    for (ident,) in conn.execute("SELECT id FROM events"):
+        origin = ident.split(":", 1)[0] if ":" in ident else ""
+        if origin in found:
+            found[origin].add(ident)
+        else:
+            local_only += 1  # legacy /api/generate rows are never sent to CloudGuardian
+    return found, local_only
+
+
+def _reconcile(client: httpx.Client) -> dict:
+    servers, headers = _guardian_endpoints()
+    with connect() as conn:
+        catalogue, local_only = _catalogue_ids(conn)
+    report = {"sources": {}, "local_only_events": local_only}
+    for origin in GUARDIAN_ORIGINS:
+        try:
+            response = client.get(f"{servers[origin]}/inventory", headers=headers)
+            response.raise_for_status()
+            stored = set(response.json()["ids"])
+        except (httpx.HTTPError, ValueError, KeyError) as exc:
+            raise HTTPException(502, detail=_diagnostic_detail(
+                f"CloudGuardian ({origin}) inventory failed: {type(exc).__name__}",
+                service=f"cloudguardian:{origin}", stage="inventory", status_code=502,
+                upstream_detail=str(exc), exception_type=type(exc).__name__,
+                correlation_id="reconciliation")) from exc
+        report["sources"][origin] = {
+            "catalogue": len(catalogue[origin]), "opensearch": len(stored),
+            "missing_from_catalogue": sorted(stored - catalogue[origin]),
+            "missing_from_opensearch": sorted(catalogue[origin] - stored),
+        }
+    return report
+
+
+def _summarise(report: dict, sample: int = 25) -> dict:
+    sources = {}
+    for origin, item in report["sources"].items():
+        sources[origin] = {
+            "catalogue": item["catalogue"], "opensearch": item["opensearch"],
+            "missing_from_catalogue": len(item["missing_from_catalogue"]),
+            "missing_from_opensearch": len(item["missing_from_opensearch"]),
+            "missing_from_catalogue_sample": item["missing_from_catalogue"][:sample],
+            "missing_from_opensearch_sample": item["missing_from_opensearch"][:sample],
+        }
+    consistent = all(x["missing_from_catalogue"] == 0 and x["missing_from_opensearch"] == 0
+                     for x in sources.values())
+    return {"consistent": consistent, "checked_at": datetime.now(timezone.utc).isoformat(),
+            "catalogue_total": sum(x["catalogue"] for x in sources.values()) + report["local_only_events"],
+            "opensearch_total": sum(x["opensearch"] for x in sources.values()),
+            "local_only_events": report["local_only_events"], "sources": sources}
+
+
+def _recovered_event(origin: str, ident: str, doc: dict) -> tuple[dict, str, str] | None:
+    raw = doc.get("raw_log")
+    if isinstance(doc.get("raw_log_json"), str):  # bridge mapping-safe fallback form
+        try:
+            raw = json.loads(doc["raw_log_json"])
+        except ValueError:
+            return None
+    if not isinstance(raw, dict) or not isinstance(raw.get("metadata"), dict):
+        return None
+    if raw["metadata"].get("origin") != origin or f"{origin}:{raw.get('eventID')}" != ident:
+        return None
+    event = _redact(dict(raw))
+    status = "review" if doc.get("is_incident") else "informational"
+    event["metadata"] = {**raw["metadata"], "recovered_from_opensearch": True,
+                         "guardian": {"incident_id": doc.get("incident_id"),
+                                      "risk_score": doc.get("risk_score", 0), "status": status}}
+    reason = str(doc.get("xdr_assessment") or ("CloudGuardian security incident" if status == "review"
+                                               else "CloudGuardian routine event"))
+    return event, status, reason
+
+
+@router.get("/reconciliation")
+def reconciliation():
+    """Compare the CloudLoom catalogue with CloudGuardian's OpenSearch events index."""
+    with httpx.Client(timeout=60) as client:
+        return _summarise(_reconcile(client))
+
+
+@router.post("/reconciliation/recover")
+def reconciliation_recover():
+    """Catalogue OpenSearch events that CloudLoom never recorded (additive only)."""
+    if not INGEST_LOCK.acquire(blocking=False):
+        raise HTTPException(409, "Another ingestion job is running")
+    try:
+        servers, headers = _guardian_endpoints()
+        recovered, skipped, datasets = 0, [], {}
+        with httpx.Client(timeout=60) as client:
+            report = _reconcile(client)
+            for origin in GUARDIAN_ORIGINS:
+                missing = report["sources"][origin]["missing_from_catalogue"]
+                for offset in range(0, len(missing), 200):
+                    batch = missing[offset:offset + 200]
+                    response = client.post(f"{servers[origin]}/documents", json={"ids": batch},
+                                           headers=headers)
+                    response.raise_for_status()
+                    docs = {d.get("event_id"): d for d in response.json()["documents"]}
+                    with connect() as conn:
+                        for ident in batch:
+                            item = _recovered_event(origin, ident, docs.get(ident) or {})
+                            if item is None:
+                                skipped.append(ident)
+                                continue
+                            event, status, reason = item
+                            dataset = str(event["metadata"].get("dataset_id") or "cl-recovered")
+                            cur = conn.execute(
+                                "INSERT OR IGNORE INTO events(id,dataset,status,reason,payload) VALUES(?,?,?,?,?)",
+                                (ident, dataset, status, reason, json.dumps(event, ensure_ascii=False, default=str)))
+                            if cur.rowcount:
+                                recovered += 1
+                                entry = datasets.setdefault(dataset, {"count": 0, "origins": set()})
+                                entry["count"] += 1
+                                entry["origins"].add(origin)
+        with connect() as conn:
+            for dataset, entry in datasets.items():
+                if conn.execute("SELECT 1 FROM datasets WHERE dataset_id=?", (dataset,)).fetchone():
+                    conn.execute("UPDATE datasets SET accepted = accepted + ? WHERE dataset_id=?",
+                                 (entry["count"], dataset))
+                    continue
+                origins = entry["origins"]
+                mode = "both" if len(origins) > 1 else ("synthetic" if "synthetic" in origins else "real")
+                conn.execute(
+                    "INSERT INTO datasets(dataset_id,mode,created_at,requested,accepted,details) VALUES(?,?,?,?,?,?)",
+                    (dataset, mode, datetime.now(timezone.utc).isoformat(), entry["count"], entry["count"],
+                     json.dumps({"errors": [], "recovered": True, "failed_count": 0,
+                                 "correlation_id": "reconciliation"})))
+    except (httpx.HTTPError, ValueError, KeyError) as exc:
+        raise HTTPException(502, detail=_diagnostic_detail(
+            f"Reconciliation recovery failed: {type(exc).__name__}", service="cloudguardian",
+            stage="recover", status_code=502, upstream_detail=str(exc),
+            exception_type=type(exc).__name__, correlation_id="reconciliation")) from exc
+    finally:
+        INGEST_LOCK.release()
+    with httpx.Client(timeout=60) as client:
+        after = _summarise(_reconcile(client))
+    return {"recovered": recovered, "unrecoverable": len(skipped), "unrecoverable_sample": skipped[:25],
+            "datasets": sorted(datasets), "after": after}
+
+
 # Scheduled polling is opt-in and local to this single Uvicorn worker. It never
 # creates AWS resources; restarting the process leaves the scheduler stopped.
 JOB_STOP = threading.Event()
 JOB_RUN = threading.Event()
 JOB_THREAD = None
 JOB_STATE = {"state": "stopped", "last_run": None, "last_error": None, "last_result": None,
-             "interval_seconds": None, "mode": None}
+             "interval_seconds": None, "mode": None, "next_run": None, "runs": 0}
 
 
 class JobControl(BaseModel):
@@ -587,7 +783,7 @@ class JobControl(BaseModel):
     mode: Literal["synthetic", "real", "both"] = "real"
     interval_seconds: int = Field(300, ge=60, le=86400)
     provider: Literal["aws", "azure", "gcp"] = "aws"
-    scenario: str = "privilege_escalation"
+    scenario: Scenario = "privilege_escalation"
     count: int = Field(20, ge=5, le=200)
     max_objects: int = Field(10, ge=1, le=25)
 
@@ -600,17 +796,30 @@ def _run_scheduler(request: IngestRequest, interval: int):
                 JOB_STATE["last_error"] = None
             except Exception as exc:
                 JOB_STATE["last_error"] = f"{type(exc).__name__}: {getattr(exc, 'detail', 'Ingestion failed')}"
-            JOB_STATE["last_run"] = datetime.now(timezone.utc).isoformat()
+            now = datetime.now(timezone.utc)
+            JOB_STATE["last_run"] = now.isoformat()
+            JOB_STATE["runs"] = int(JOB_STATE.get("runs") or 0) + 1
+            JOB_STATE["next_run"] = datetime.fromtimestamp(now.timestamp() + interval, timezone.utc).isoformat()
             JOB_STOP.wait(interval)
         else:
             JOB_STOP.wait(1)
     JOB_STATE["state"] = "stopped"
+    JOB_STATE["next_run"] = None
     JOB_RUN.clear()
+
+
+def _job_snapshot() -> dict:
+    snapshot = dict(JOB_STATE)
+    # The worker may exit between a stop request and the liveness check.
+    if snapshot["state"] == "stopping" and not (JOB_THREAD and JOB_THREAD.is_alive()):
+        snapshot["state"] = JOB_STATE["state"] = "stopped"
+        snapshot["next_run"] = JOB_STATE["next_run"] = None
+    return snapshot
 
 
 @router.get("/ingestion/status")
 def ingestion_status():
-    return dict(JOB_STATE)
+    return _job_snapshot()
 
 
 @router.post("/ingestion/control")
@@ -631,7 +840,7 @@ def ingestion_control(request: JobControl):
         JOB_RUN.set()
         JOB_STATE.update({"state": "running", "last_run": None, "last_error": None,
                           "last_result": None, "interval_seconds": request.interval_seconds,
-                          "mode": request.mode})
+                          "mode": request.mode, "next_run": None, "runs": 0})
         payload = IngestRequest(mode=request.mode, provider=request.provider,
                                 scenario=request.scenario, count=request.count,
                                 max_objects=request.max_objects)
@@ -652,4 +861,4 @@ def ingestion_control(request: JobControl):
         JOB_RUN.clear()
         JOB_STOP.set()
         JOB_STATE["state"] = "stopping" if JOB_THREAD and JOB_THREAD.is_alive() else "stopped"
-    return dict(JOB_STATE)
+    return _job_snapshot()

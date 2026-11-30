@@ -1,10 +1,11 @@
 $ErrorActionPreference = "Stop"
-if (!(Test-Path ".git")) { throw "Run this script from the CloudLoom repository root." }
-if (!(Test-Path "synthosec")) {
-  git submodule add https://github.com/riagupta240619/Synthetic-Log-generator.git synthosec
-}
-if (!(Test-Path "cloudguardian")) {
-  git submodule add https://github.com/riagupta240619/Cloud_Gaurdian.git cloudguardian
-}
+# Initialises the pinned upstream submodules declared in .gitmodules
+# (vendors/synthosec and vendors/cloudguardian). It never adds new submodules
+# or changes the pinned commits.
+$root = Split-Path -Parent $PSScriptRoot
+Set-Location $root
+if (!(Test-Path ".gitmodules")) { throw "Run this script from a CloudLoom checkout." }
+git submodule sync --recursive
 git submodule update --init --recursive
-Write-Host "Repositories connected. Review and commit .gitmodules and submodule pointers."
+git submodule status
+Write-Host "Submodules initialised at their pinned commits."

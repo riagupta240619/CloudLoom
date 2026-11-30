@@ -25,7 +25,10 @@ export const TopNav: React.FC = () => {
     refetchInterval: 15000,
   });
 
+  const { data: sources } = useQuery({ queryKey: ['sources'], queryFn: api.getSourceStatus, refetchInterval: 30000 });
+
   const isHealthy = health?.status === 'ok';
+  const realAws = !!sources?.real.configured;
 
   return (
     <header className="h-12 bg-portal-header text-white border-b border-portal-headerBorder flex items-center justify-between px-4 sticky top-0 z-40 select-none">
@@ -68,8 +71,10 @@ export const TopNav: React.FC = () => {
       <div className="flex items-center gap-3">
         {/* Environment Indicator */}
         <div className="hidden sm:flex items-center gap-1.5 px-2 py-0.5 rounded bg-slate-800/80 border border-slate-700 text-[11px] text-slate-300">
-          <span className="w-1.5 h-1.5 rounded-full bg-cyan-400" />
-          <span>Local Air-Gapped Lab</span>
+          <span className={`w-1.5 h-1.5 rounded-full ${realAws ? 'bg-amber-400' : 'bg-cyan-400'}`} />
+          <span title={realAws ? 'Read-only CloudTrail S3 collection is enabled' : 'No AWS collection configured'}>
+            {realAws ? 'Local Lab · Real AWS read-only' : 'Local Synthetic Lab'}
+          </span>
         </div>
 
         {/* Health status */}
