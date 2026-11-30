@@ -12,6 +12,7 @@ export interface CloudEventMetadata {
   origin: string;
   synthetic: boolean;
   dataset_id: string;
+  guardian?: { incident_id?: string | null; risk_score?: number; status?: string };
 }
 
 export interface CloudEvent {
@@ -83,3 +84,44 @@ export interface GlossaryTerm {
   fullDef: string;
   plainEnglishExample: string;
 }
+
+export type SourceStatus = {
+  synthetic: {configured: boolean; provider: string};
+  real: {configured: boolean; bucket: string | null; prefix: string | null};
+  guardian: {configured: boolean};
+};
+export type IngestRequest = {
+  mode: 'synthetic' | 'real' | 'both';
+  provider: 'aws' | 'azure' | 'gcp';
+  scenario: string;
+  count: number;
+  max_objects: number;
+};
+export type IngestResponse = {
+  dataset_id: string | null;
+  count: number;
+  duplicates: number;
+  errors: string[];
+  message?: string;
+  synthetic_received?: number;
+  real_received?: number;
+};
+export type DatasetRecord = {
+  dataset_id: string;
+  mode: 'synthetic' | 'real' | 'both';
+  created_at: string;
+  count: number;
+  requested: number;
+  errors?: string[];
+  scenario?: string;
+  source?: string;
+};
+export type IncidentRecord = {
+  incident_id: string;
+  eventID: string;
+  eventName: string;
+  eventTime: string;
+  origin: string;
+  dataset_id: string;
+  risk_score: number;
+};
