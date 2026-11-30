@@ -41,6 +41,11 @@ def analyze(body: AnalyzeBatch, x_bridge_token: str = Header(default="")):
     for raw in body.events:
         try:
             output = incident_pipeline.process_event(raw)
+            # Namespace IDs to prevent synthetic/real cross-source overwrite.
+            source_id = str(output.get("event_id") or raw.get("eventID") or "")
+            output["event_id"] = SOURCE + ":" + source_id
+            if output.get("incident_id"):
+                output["incident_id"] = SOURCE + ":" + str(output["incident_id"])
             output["cloudloom_origin"] = SOURCE
             output["cloudloom_dataset_id"] = raw.get("metadata", {}).get("dataset_id")
             saved = event_repository.save_event(output)

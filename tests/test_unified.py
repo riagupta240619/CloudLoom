@@ -90,6 +90,11 @@ class UnifiedPipelineTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             unified._decode_cloudtrail(json.dumps({"other": []}).encode(), "audit.json")
 
+    def test_cloudtrail_rejects_missing_required_fields(self):
+        payload = gzip.compress(json.dumps({"Records": [{"eventName": "GetUser"}]}).encode())
+        with self.assertRaises(ValueError):
+            unified._decode_cloudtrail(payload, "audit.json.gz")
+
     def test_missing_real_configuration_is_blocked(self):
         with patch.object(unified, "_configured", return_value={
             "synthetic": True, "real": False, "guardian": True}):

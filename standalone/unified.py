@@ -129,6 +129,9 @@ def _decode_cloudtrail(blob: bytes, key: str) -> list[dict]:
         records = data.get("Records") if isinstance(data, dict) else None
     if not isinstance(records, list) or any(not isinstance(e, dict) for e in records):
         raise ValueError("Expected CloudTrail JSON with a Records array")
+    for record in records:
+        if not all(field in record for field in ("eventID", "eventTime", "eventSource", "eventName", "userIdentity")):
+            raise ValueError("CloudTrail record is missing required audit fields")
     return records
 
 
@@ -335,12 +338,21 @@ def publish(dataset_id: str):
     try:
         s3.put_object(Bucket=bucket, Key=key, Body=payload, ServerSideEncryption="AES256",
                       ContentType="application/x-ndjson")
+        manifest_key = f"{prefix}/{dataset_id}.manifest.json"
+        summary = manifest(dataset_id)
+        s3.put_object(Bucket=bucket, Key=manifest_key,
+                      Body=json.dumps(summary, indent=2).encode("utf-8"),
+                      ServerSideEncryption="AES256", ContentType="application/json")
         url = s3.generate_presigned_url("get_object", Params={"Bucket": bucket, "Key": key},
                                        ExpiresIn=900)
+        manifest_url = s3.generate_presigned_url("get_object",
+                                                 Params={"Bucket": bucket, "Key": manifest_key},
+                                                 ExpiresIn=900)
     except (ClientError, BotoCoreError) as exc:
         raise HTTPException(502, f"S3 export failed: {type(exc).__name__}") from exc
-    return {"dataset_id": dataset_id, "origin_mode": mode, "object_key": key,
-            "download_url": url, "expires_in": 900}
+    return {"dataset_id": dataset_id, "origin_mode": mode,
+            "object_key": key, "manifest_key": manifest_key,
+            "download_url": url, "manifest_url": manifest_url, "expires_in": 900}
 
 
 @router.get("/incidents")

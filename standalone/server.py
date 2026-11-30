@@ -49,6 +49,8 @@ def events():
 def clear_events():
     with connect() as conn:
         conn.execute("DELETE FROM events")
+        conn.execute("DELETE FROM datasets")
+        conn.execute("DELETE FROM s3_checkpoints")
     return {"status": "cleared"}
 
 @app.get("/api/stats")
@@ -66,7 +68,7 @@ def stats():
 def export():
     with connect() as conn:
         rows = conn.execute("SELECT payload FROM events ORDER BY rowid").fetchall()
-    return Response("".join(p+"\n" for (p,) in rows), media_type="application/x-ndjson", headers={"Content-Disposition": "attachment; filename=cloudloom-synthetic.jsonl"})
+    return Response("".join(p+"\n" for (p,) in rows), media_type="application/x-ndjson", headers={"Content-Disposition": "attachment; filename=cloudloom-all-sources.jsonl"})
 
 from .unified import router as unified_router
 app.include_router(unified_router)
