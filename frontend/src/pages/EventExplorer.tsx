@@ -33,6 +33,7 @@ export const EventExplorer: React.FC = () => {
   const [search, setSearch] = useState(initialQuery);
   const [statusFilter, setStatusFilter] = useState<'all' | 'review' | 'informational'>('all');
   const [providerFilter, setProviderFilter] = useState<string>('all');
+  const [originFilter, setOriginFilter] = useState<string>('all');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
 
@@ -61,7 +62,8 @@ export const EventExplorer: React.FC = () => {
   const filteredEvents = useMemo(() => {
     return events.filter((item) => {
       if (statusFilter !== 'all' && item.status !== statusFilter) return false;
-      if (providerFilter !== 'all' && providerFilter !== 'aws') return false;
+      if (providerFilter !== 'all' && String(item.event.provider || 'aws').toLowerCase() !== providerFilter) return false;
+      if (originFilter !== 'all' && item.event.metadata?.origin !== originFilter) return false;
 
       if (!search.trim()) return true;
       const q = search.toLowerCase();
@@ -77,7 +79,7 @@ export const EventExplorer: React.FC = () => {
         (item.reason || '').toLowerCase().includes(q)
       );
     });
-  }, [events, search, statusFilter, providerFilter]);
+  }, [events, search, statusFilter, providerFilter, originFilter]);
 
   // Pagination calculation
   const totalItems = filteredEvents.length;
@@ -129,6 +131,17 @@ export const EventExplorer: React.FC = () => {
         </div>
       </div>
 
+      <div className="flex items-center gap-3 text-xs text-slate-600 dark:text-slate-300">
+        <label htmlFor="originFilter" className="font-semibold">Dataset origin</label>
+        <select id="originFilter" value={originFilter} onChange={e => {setOriginFilter(e.target.value); setPage(1);}}
+          className="border dark:border-slate-700 rounded px-2 py-1.5 bg-white dark:bg-slate-900">
+          <option value="all">All sources</option>
+          <option value="synthetic">SynthoSec (synthetic)</option>
+          <option value="real_aws">Real AWS CloudTrail</option>
+          <option value="cloudloom">Legacy local simulation</option>
+        </select>
+        <span>Real and simulated data remain independently identifiable.</span>
+      </div>
       {/* Filter and Search Bar */}
       <div className="bg-white dark:bg-[#121927] border border-slate-200 dark:border-[#223049] rounded-lg p-3 shadow-subtle flex flex-wrap items-center justify-between gap-3">
         {/* Left search & status tabs */}
@@ -549,7 +562,7 @@ export const EventExplorer: React.FC = () => {
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold text-slate-500">
-                    Schema: AWS CloudTrail v1.08 (Synthetic)
+                    Provenance: {selectedEvent.event.metadata?.origin || 'unknown'}
                   </span>
                   <button
                     type="button"

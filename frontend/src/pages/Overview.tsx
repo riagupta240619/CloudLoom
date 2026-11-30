@@ -46,6 +46,8 @@ export const Overview: React.FC = () => {
     refetchInterval: 10000,
   });
 
+  const {data: sources} = useQuery({queryKey: ['sources'], queryFn: api.getSourceStatus});
+  const {data: incidents = []} = useQuery({queryKey: ['incidents'], queryFn: api.getIncidents});
   const total = stats?.total ?? 0;
   const review = stats?.review ?? 0;
   const informational = stats?.informational ?? 0;
@@ -98,11 +100,11 @@ export const Overview: React.FC = () => {
           <h1 className="text-xl font-bold text-slate-900 dark:text-white tracking-tight flex items-center gap-2">
             Enterprise Security Portal Overview
             <span className="text-xs font-normal text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700">
-              Air-Gapped Telemetry Lab
+              Unified Cloud Telemetry
             </span>
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Real-time synthetic cloud audit telemetry, threat analysis and classification overview.
+            Synthetic and approved real AWS audit events analyzed using CloudGuardian.
           </p>
         </div>
 
@@ -138,7 +140,7 @@ export const Overview: React.FC = () => {
           icon={Database}
           iconColor="text-blue-600 dark:text-sky-400"
           iconBg="bg-blue-50 dark:bg-blue-950/60"
-          statusText="100% Synthetic"
+          statusText={`${stats?.synthetic ?? 0} synthetic / ${stats?.real ?? 0} real`}
           isAvailable={true}
         />
         <MetricCard
@@ -163,12 +165,12 @@ export const Overview: React.FC = () => {
         />
         <MetricCard
           title="Connected Cloud Sources"
-          value="1 Active"
-          subtitle="AWS CloudTrail (Mocked)"
+          value={(sources?.synthetic.configured ? 1 : 0) + (sources?.real.configured ? 1 : 0)}
+          subtitle="Configured synthetic / AWS sources"
           icon={Cloud}
           iconColor="text-cyan-600 dark:text-cyan-400"
           iconBg="bg-cyan-50 dark:bg-cyan-950/60"
-          statusText="Air-gapped safe"
+          statusText="Local private integration"
           isAvailable={true}
         />
       </div>
@@ -177,29 +179,29 @@ export const Overview: React.FC = () => {
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <MetricCard
           title="Synthetic Telemetry"
-          value={total}
-          subtitle="Generated locally by CloudLoom"
+          value={stats?.synthetic ?? 0}
+          subtitle="SynthoSec and local synthetic telemetry"
           icon={Sparkles}
           iconColor="text-purple-600 dark:text-purple-400"
           iconBg="bg-purple-50 dark:bg-purple-950/60"
-          statusText="No cloud costs"
+          statusText="Synthetic provenance"
           isAvailable={true}
         />
         <MetricCard
           title="Genuine Cloud Events"
-          value="0"
-          subtitle="Live AWS/Azure ingest"
+          value={stats?.real ?? 0}
+          subtitle="Approved CloudTrail S3 audit events"
           icon={Cloud}
-          statusText="Roadmap feature"
-          isAvailable={false}
+          statusText={sources?.real.configured ? "AWS configured" : "AWS not connected"}
+          isAvailable={true}
         />
         <MetricCard
           title="Confirmed Incidents"
-          value="0"
-          subtitle="Correlated security cases"
+          value={incidents.length}
+          subtitle="CloudGuardian findings"
           icon={AlertTriangle}
-          statusText="SOC correlation planned"
-          isAvailable={false}
+          statusText="CloudGuardian incident decisions"
+          isAvailable={true}
         />
       </div>
 
