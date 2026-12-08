@@ -44,6 +44,8 @@ def registry():
         CREATE TABLE IF NOT EXISTS aws (owner TEXT PRIMARY KEY, role TEXT NOT NULL, region TEXT NOT NULL, bucket TEXT NOT NULL, prefix TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS connectors (digest TEXT PRIMARY KEY, owner TEXT NOT NULL, origin TEXT NOT NULL, created INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS attempts (key TEXT PRIMARY KEY, since INTEGER NOT NULL, n INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS verified_email (owner TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS email_codes (digest TEXT PRIMARY KEY, owner TEXT NOT NULL, purpose TEXT NOT NULL, expires INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS jobs (owner TEXT PRIMARY KEY, state TEXT NOT NULL, payload TEXT NOT NULL, interval INTEGER NOT NULL, due INTEGER NOT NULL, runs INTEGER NOT NULL, lease_until INTEGER NOT NULL, claim TEXT NOT NULL, last_run INTEGER, last_result TEXT, last_error TEXT);
         """)
         with conn:
@@ -121,12 +123,16 @@ def require_enabled():
 
 @router.get("/mode")
 def mode():
-    return {"multiuser": enabled()}
+    from . import account_email
+    return {"multiuser": enabled(),"email_available":account_email.available(),"verification_required":account_email.required()}
 
 
 @router.post("/register")
 def register(body: Credentials, request: Request, response: Response):
     require_enabled()
+    from . import account_email
+    if account_email.required() and not account_email.available():
+        raise HTTPException(503,"Required account email is not configured")
     rate_limit("register:" + (request.client.host if request.client else "unknown"))
     email = email_address(body.email)
     owner = uuid.uuid4().hex
@@ -136,8 +142,12 @@ def register(body: Credentials, request: Request, response: Response):
             conn.execute("INSERT INTO users VALUES(?,?,?,?)", (owner,email,hashed,secrets.token_hex(32)))
         except sqlite3.IntegrityError:
             raise HTTPException(409,"Unable to register this account") from None
+    if account_email.available():
+        account_email.issue(owner,email,"verify")
+    if account_email.required():
+        return {"email":email,"verification_required":True}
     issue_session(response, owner)
-    return {"email":email}
+    return {"email":email,"verification_required":False}
 
 
 @router.post("/login")
@@ -151,6 +161,9 @@ def login(body: Credentials, request: Request, response: Response):
     candidate = password_hash(body.password, stored.split(":")[0])
     if not row or not hmac.compare_digest(candidate,stored):
         raise HTTPException(401,"Invalid email or password")
+    from . import account_email
+    if account_email.required() and not account_email.verified(row["id"]):
+        raise HTTPException(403,"Verify your email before signing in")
     issue_session(response,row["id"])
     return {"email":email}
 
@@ -159,7 +172,8 @@ def login(body: Credentials, request: Request, response: Response):
 def me():
     with registry() as conn:
         row = conn.execute("SELECT email,external_id FROM users WHERE id=?", (user_id(),)).fetchone()
-    return dict(row)
+    from . import account_email
+    return {**dict(row),"email_verified":account_email.verified(user_id())}
 
 
 @router.post("/logout")
@@ -281,7 +295,7 @@ def install(app):
             expected = os.getenv("CLOUDLOOM_PUBLIC_ORIGIN", "http://localhost:8080").rstrip("/")
             if request.headers.get("origin") != expected:
                 return JSONResponse({"detail":"Invalid request origin"},403)
-        if path in ("/api/account/mode","/api/account/register","/api/account/login"):
+        if path in ("/api/account/mode","/api/account/register","/api/account/login","/api/account/email/request/verify","/api/account/email/request/reset","/api/account/email/verify","/api/account/email/reset"):
             result = await call_next(request)
             result.headers["Cache-Control"] = "no-store"
             return result
@@ -296,6 +310,9 @@ def install(app):
             if not identity:
                 return JSONResponse({"detail":"Authentication required"},401)
             owner = identity["id"]
+        from . import account_email
+        if account_email.required() and not account_email.verified(owner):
+            return JSONResponse({"detail":"Email verification required"},403)
         token = workspace.set(owner)
         try:
             result = await call_next(request)
@@ -304,3 +321,5 @@ def install(app):
         finally:
             workspace.reset(token)
     app.include_router(router)
+    from .account_email import router as email_router
+    app.include_router(email_router)
