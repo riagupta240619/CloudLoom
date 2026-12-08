@@ -69,3 +69,34 @@ A published file is not an acknowledgement from the Wazuh analysis engine.
 Confirm actual receipt and decoder/rule behavior in your Wazuh instance.
 This draft provides file handoff, not Wazuh alert synchronization, a hosted
 credential-based connection, raw unredacted telemetry, or tenant isolation.
+
+
+## Personal workspace mode
+
+With the personal Compose overlay active, open **Integrations** and create
+a read-only connector token for real AWS or synthetic logs. A separate token
+and dedicated spool directory should be used for each workspace and origin.
+Do not put synthetic files into a production auto-response environment.
+
+On the machine with your own enrolled Wazuh agent, obtain the two connector
+scripts from the repository (`integration/wazuh_personal.py` and
+`integration/wazuh_pull.py`). Set the secret token using a private environment
+or service secret store. Run:
+
+```powershell
+python integration/wazuh_personal.py --url http://localhost:8080 --spool ./wazuh-spool --interval 60
+```
+
+For remote CloudLoom use the actual HTTPS origin instead. Plain HTTP is only
+accepted for loopback. The client rejects redirects and verifies TLS normally.
+Configure the agent to collect the matching origin directory with the localfile
+configuration above. The client scans paginated datasets and verifies each
+manifest and origin before atomically writing files. Keep spool files to
+prevent repeat publication; do not share the spool across users. If a
+reconciled dataset changes after publication, the connector refuses to
+overwrite it; review and perform controlled replay as appropriate.
+
+Revoke or rotate the token from CloudLoom Integrations at any time.
+No manager passwords or public Wazuh manager ports are needed.
+This is one-way delivery; manager receipt and alert generation require
+live validation in Wazuh.
