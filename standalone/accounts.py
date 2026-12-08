@@ -44,6 +44,7 @@ def registry():
         CREATE TABLE IF NOT EXISTS aws (owner TEXT PRIMARY KEY, role TEXT NOT NULL, region TEXT NOT NULL, bucket TEXT NOT NULL, prefix TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS connectors (digest TEXT PRIMARY KEY, owner TEXT NOT NULL, origin TEXT NOT NULL, created INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS attempts (key TEXT PRIMARY KEY, since INTEGER NOT NULL, n INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS jobs (owner TEXT PRIMARY KEY, state TEXT NOT NULL, payload TEXT NOT NULL, interval INTEGER NOT NULL, due INTEGER NOT NULL, runs INTEGER NOT NULL, lease_until INTEGER NOT NULL, claim TEXT NOT NULL, last_run INTEGER, last_result TEXT, last_error TEXT);
         """)
         with conn:
             yield conn

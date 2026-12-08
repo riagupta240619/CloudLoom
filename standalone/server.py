@@ -95,7 +95,19 @@ def export(format: ExportFormat = "jsonl", origin: str | None = None):
     name = f"cloudloom-{origin.replace('_', '-')}" if origin else "cloudloom-all-sources"
     return render(((json.loads(p), st, r) for p, st, r in rows), format, name)
 
-from .unified import router as unified_router
+from .unified import router as unified_router, perform_ingest, IngestRequest
+
+@app.on_event("startup")
+def start_personal_scheduler():
+    if accounts.enabled():
+        from .workspace_jobs import start_worker
+        start_worker(perform_ingest, IngestRequest)
+
+@app.on_event("shutdown")
+def stop_personal_scheduler():
+    from .workspace_jobs import stop_worker
+    stop_worker()
+
 app.include_router(unified_router)
 accounts.install(app)
 from .connector_api import router as connector_router
