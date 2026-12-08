@@ -7,7 +7,7 @@ export async function accountRequest<T>(path: string, method = 'GET', body?: unk
   if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Request failed');
   return data as T;
 }
-type Identity = {email:string; external_id?:string};
+type Identity = {email:string; external_id?:string; email_verified?:boolean};
 const cls = 'w-full border border-slate-300 dark:border-slate-700 rounded px-3 py-2 text-sm dark:bg-slate-900';
 const button = 'bg-blue-600 text-white px-4 py-2 rounded text-sm font-semibold disabled:opacity-50';
 
@@ -17,10 +17,15 @@ export const AccountGate: React.FC<{children:React.ReactNode}> = ({children}) =>
   const [email,setEmail] = useState('');
   const [password,setPassword] = useState('');
   const [register,setRegister] = useState(false);
+  const [mailAvailable,setMailAvailable] = useState(false);
+  const [emailMode,setEmailMode] = useState<'verify'|'reset'|null>(null);
+  const [code,setCode] = useState('');
+  const [notice,setNotice] = useState('');
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState('');
   useEffect(()=>{
-    accountRequest<{multiuser:boolean}>('/api/account/mode').then(async r=>{
+    accountRequest<{multiuser:boolean;email_available:boolean}>('/api/account/mode').then(async r=>{
+      setMailAvailable(r.email_available);
       if (!r.multiuser) {setMode('local');return;}
       try {setUser(await accountRequest<Identity>('/api/account/me'));} catch {}
       setMode('personal');
@@ -30,23 +35,29 @@ export const AccountGate: React.FC<{children:React.ReactNode}> = ({children}) =>
   if(mode==='loading') return <div className="p-8">Loading CloudLoom…</div>;
   if(mode==='error') return <div className="p-8">Cannot reach CloudLoom. Check the backend and reload.</div>;
   if(user) return <><div className="flex items-center justify-end gap-3 px-6 py-2 bg-slate-900 text-white text-xs">
-    <span>Personal workspace · {user.email}</span><button className="underline" onClick={async()=>{
+    <span>Personal workspace · {user.email}{user.email_verified?' · verified':''}</span>{mailAvailable&&!user.email_verified&&<button className="underline" onClick={async()=>{try{await accountRequest('/api/account/email/request/verify','POST',{email:user.email});setEmail(user.email);setEmailMode('verify');setUser(null);setNotice('Check your inbox for the verification code.');}catch(e){setError(String(e));}}}>Verify email</button>}<button className="underline" onClick={async()=>{
       try {await accountRequest('/api/account/logout','POST');window.location.assign('/');} catch(e){setError(String(e));}
     }}>Sign out</button>{error && <span>{error}</span>}</div>{children}</>;
   return <main className="min-h-screen grid place-items-center bg-slate-100 dark:bg-slate-950 p-6">
     <form className="w-full max-w-md bg-white dark:bg-slate-900 dark:text-white rounded-lg border p-8 space-y-4" onSubmit={async e=>{
       e.preventDefault();setBusy(true);setError('');
-      try {await accountRequest('/api/account/'+(register?'register':'login'),'POST',{email,password});window.location.assign('/');}
+      try {
+        if(emailMode){await accountRequest('/api/account/email/'+emailMode,'POST',{email,code,...(emailMode==='reset'?{password}:{})});setEmailMode(null);setRegister(false);setPassword('');setCode('');setNotice('Completed. Sign in with your account.');}
+        else {const result=await accountRequest<{verification_required?:boolean}>('/api/account/'+(register?'register':'login'),'POST',{email,password});if(result.verification_required){setEmailMode('verify');setPassword('');setNotice('Check your email for a one-time code.');}else window.location.assign('/');}
+      }
       catch(e){setError(e instanceof Error?e.message:'Sign in failed');}
       finally{setBusy(false);}
     }}>
       <h1 className="text-2xl font-bold">CloudLoom</h1><p className="text-sm text-slate-500">Your private cloud telemetry workspace.</p>
-      <h2 className="font-semibold">{register?'Create account':'Sign in'}</h2>
+      <h2 className="font-semibold">{emailMode==='verify'?'Verify email':emailMode==='reset'?'Reset password':register?'Create account':'Sign in'}</h2>
       <label className="block text-sm">Email<input className={cls} type="email" required maxLength={254} value={email} onChange={e=>setEmail(e.target.value)}/></label>
-      <label className="block text-sm">Password (at least 12 characters)<input className={cls} type="password" required minLength={12} maxLength={128} autoComplete={register?'new-password':'current-password'} value={password} onChange={e=>setPassword(e.target.value)}/></label>
+      {emailMode&&<label className="block text-sm">One-time code<input className={cls} value={code} onChange={e=>setCode(e.target.value)} required autoComplete="one-time-code"/></label>}
+      {emailMode!=='verify'&&<label className="block text-sm">Password (at least 12 characters)<input className={cls} type="password" required minLength={12} maxLength={128} autoComplete={register||emailMode==='reset'?'new-password':'current-password'} value={password} onChange={e=>setPassword(e.target.value)}/></label>}
+      {notice&&<p role="status" className="text-sm text-blue-600">{notice}</p>}
       {error&&<p role="alert" className="text-red-600 text-sm">{error}</p>}
-      <button className={button+' w-full'} disabled={busy}>{register?'Create workspace':'Sign in'}</button>
-      <button type="button" className="text-blue-600 text-sm" onClick={()=>{setRegister(!register);setError('')}}>{register?'Already registered? Sign in':'New user? Create account'}</button>
+      <button className={button+' w-full'} disabled={busy}>{emailMode?'Submit code':register?'Create workspace':'Sign in'}</button>
+      <button type="button" className="text-blue-600 text-sm" onClick={()=>{setEmailMode(null);setRegister(emailMode?false:!register);setError('');setNotice('')}}>{emailMode?'Back to sign in':register?'Already registered? Sign in':'New user? Create account'}</button>
+      {mailAvailable&&<div className="flex flex-wrap gap-3 text-sm">{(['verify','reset'] as const).map(p=><button key={p} type="button" disabled={busy||!email} className="text-blue-600 underline disabled:opacity-40" onClick={async()=>{setBusy(true);setError('');try{await accountRequest('/api/account/email/request/'+p,'POST',{email});setEmailMode(p);setCode('');setNotice('If eligible, a code will be sent.');}catch(e){setError(String(e));}finally{setBusy(false)}}}>{p==='verify'?'Send verification code':'Forgot password / send reset code'}</button>)}</div>}
     </form>
   </main>;
 };
