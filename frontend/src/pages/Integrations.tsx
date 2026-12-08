@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { PersonalWazuh } from './PersonalWorkspace';
 import { Network, CheckCircle2, AlertCircle, ArrowUpRight, Download, Lock } from 'lucide-react';
 import { IntegrationItem } from '../types';
 import { StatusBadge } from '../components/common/StatusBadge';
@@ -77,6 +78,7 @@ export const Integrations: React.FC = () => {
         </div>
       )}
 
+      <PersonalWazuh/>
       {/* Integrations Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {INTEGRATIONS.map((item) => (
