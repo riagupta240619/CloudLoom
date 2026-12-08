@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { PersonalAWS } from './PersonalWorkspace';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Cloud, CheckCircle2, AlertCircle, Play, Database, ShieldCheck, RefreshCw } from 'lucide-react';
 import { api } from '../api/client';
@@ -62,6 +63,7 @@ export const CloudSources: React.FC = () => {
         <button onClick={() => refetch()} className="text-xs flex items-center gap-1 text-blue-600"><RefreshCw className="w-4 h-4"/>Refresh</button>
       </div>
 
+      <PersonalAWS onChange={()=>{void refetch();}}/>
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
         {[
           {name: 'SynthoSec', active: sources?.synthetic.configured, info: 'AWS / Azure / GCP scenario generation'},
@@ -121,7 +123,7 @@ export const CloudSources: React.FC = () => {
                 s3://{sources.real.bucket}/{sources.real.prefix}/
               </p>
             ) : (
-              <p className="text-xs text-amber-700">Configure ENABLE_REAL_AWS, AWS_CLOUDTRAIL_BUCKET, AWS_CLOUDTRAIL_PREFIX and AWS identity in .env before using real logs.</p>
+              <p className="text-xs text-amber-700">Connect your AWS account above in personal mode, or configure the local AWS environment in single-user mode.</p>
             )}
             <label className="text-xs block text-slate-600 dark:text-slate-300">S3 objects per run (1–25)
               <input type="number" min={1} max={25} value={maxObjects} onChange={e => setMaxObjects(Number(e.target.value))} className="block mt-2 w-36 p-2 rounded border dark:bg-slate-900 dark:text-white"/>
@@ -139,7 +141,7 @@ export const CloudSources: React.FC = () => {
       <div className="bg-white dark:bg-[#121927] border border-slate-200 dark:border-slate-800 rounded-lg p-5 space-y-3">
         <div className="flex flex-wrap justify-between gap-3 items-center">
           <div><h2 className="text-sm font-semibold text-slate-900 dark:text-white">Scheduled / Continuous Polling</h2>
-            <p className="text-xs mt-1 text-slate-500">Optional. Each cycle uses the source selection above. Background polling stops on server restart.</p></div>
+            <p className="text-xs mt-1 text-slate-500">Optional. Each cycle uses the source selection above. Personal-mode schedules resume on server restart; legacy local schedules do not.</p></div>
           <span className="text-xs font-semibold text-blue-600">Status: {job?.state ?? 'unknown'}</span>
         </div>
         <div className="flex flex-wrap items-end gap-3">

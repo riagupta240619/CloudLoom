@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 
 from .exporting import ExportFormat, render
 from .server import connect
+from . import accounts
 
 logger = logging.getLogger("cloudloom.unified")
 _CORRELATION_ID: contextvars.ContextVar[str] = contextvars.ContextVar("correlation_id", default="")
@@ -130,10 +131,11 @@ def normalize(event: dict, origin: str, dataset: str, provider: str = "aws") -> 
 
 
 def _configured() -> dict:
+    aws = accounts.aws_config() if accounts.enabled() else None
     return {
         "synthetic": bool(os.getenv("SYNTHOSEC_URL")),
-        "real": os.getenv("ENABLE_REAL_AWS", "").lower() == "true" and
-                bool(os.getenv("AWS_CLOUDTRAIL_BUCKET")) and bool(os.getenv("AWS_CLOUDTRAIL_PREFIX")),
+        "real": bool(aws) if accounts.enabled() else (os.getenv("ENABLE_REAL_AWS", "").lower() == "true" and
+                bool(os.getenv("AWS_CLOUDTRAIL_BUCKET")) and bool(os.getenv("AWS_CLOUDTRAIL_PREFIX"))),
         "guardian": bool(os.getenv("GUARDIAN_SYNTH_URL")) and
                     bool(os.getenv("GUARDIAN_REAL_URL")) and len(os.getenv("BRIDGE_TOKEN", "")) >= 32,
     }
@@ -216,25 +218,31 @@ def _read_real(max_objects: int, db_conn) -> tuple[list[dict], list[tuple[str, s
         raise HTTPException(409, "Real AWS collection is disabled. Configure ENABLE_REAL_AWS, AWS_CLOUDTRAIL_BUCKET and AWS_CLOUDTRAIL_PREFIX.")
     import boto3
     from botocore.exceptions import BotoCoreError, ClientError
-    bucket = os.environ["AWS_CLOUDTRAIL_BUCKET"]
-    prefix = os.environ["AWS_CLOUDTRAIL_PREFIX"].strip("/")
+    config = accounts.aws_config() if accounts.enabled() else None
+    if accounts.enabled() and not config:
+        raise HTTPException(409, "Connect your own AWS account first")
+    bucket = config["bucket"] if config else os.environ["AWS_CLOUDTRAIL_BUCKET"]
+    prefix = (config["prefix"] if config else os.environ["AWS_CLOUDTRAIL_PREFIX"]).strip("/")
     if not prefix or ".." in prefix.split("/"):
         raise HTTPException(400, "Invalid CloudTrail S3 prefix")
     prefix += "/"
-    s3 = boto3.client("s3", region_name=os.getenv("AWS_REGION", "ap-south-1"))
+    s3 = accounts.aws_client(config) if config else boto3.client("s3", region_name=os.getenv("AWS_REGION", "ap-south-1"))
+    owner_params = {"ExpectedBucketOwner": config["role"].split(":")[4]} if config else {}
+    def checkpoint_key(key):
+        return f"{bucket}/{key}" if config else key
     events: list[dict] = []
     checkpoints: list[tuple[str, str]] = []
     errors: list[str] = []
     found = 0
     try:
         paginator = s3.get_paginator("list_objects_v2")
-        for page in paginator.paginate(Bucket=bucket, Prefix=prefix, PaginationConfig={"PageSize": 100}):
+        for page in paginator.paginate(Bucket=bucket, Prefix=prefix, PaginationConfig={"PageSize": 100}, **owner_params):
             for item in page.get("Contents", []):
                 key = item["Key"]
                 if not key.endswith((".json.gz", ".json", ".jsonl", ".ndjson")):
                     continue
                 etag = str(item.get("ETag", "")).strip('"')
-                if db_conn.execute("SELECT 1 FROM s3_checkpoints WHERE object_key=? AND etag=?", (key, etag)).fetchone():
+                if db_conn.execute("SELECT 1 FROM s3_checkpoints WHERE object_key=? AND etag=?", (checkpoint_key(key), etag)).fetchone():
                     continue
                 if found >= max_objects:
                     return events, checkpoints, errors
@@ -242,13 +250,13 @@ def _read_real(max_objects: int, db_conn) -> tuple[list[dict], list[tuple[str, s
                 try:
                     if item.get("Size", 0) > MAX_BYTES:
                         raise ValueError("S3 object too large")
-                    payload = s3.get_object(Bucket=bucket, Key=key)["Body"].read(MAX_BYTES + 1)
+                    payload = s3.get_object(Bucket=bucket, Key=key, **owner_params)["Body"].read(MAX_BYTES + 1)
                     rows = _decode_cloudtrail(payload, key)
                     if len(events) + len(rows) > 500:
                         errors.append("Event cap of 500 reached; remaining objects will be retried")
                         return events, checkpoints, errors
                     events.extend(rows)
-                    checkpoints.append((key, etag))
+                    checkpoints.append((checkpoint_key(key), etag))
                 except (ValueError, UnicodeError, json.JSONDecodeError, ClientError, OSError) as exc:
                     errors.append(f"Skipped {key.split('/')[-1]}: {type(exc).__name__}")
     except (BotoCoreError, ClientError) as exc:
@@ -327,6 +335,8 @@ def _analyze(events: list[dict]) -> list[dict]:
             if not endpoint:
                 raise HTTPException(503, "CloudGuardian source bridge is not configured")
             headers = {"X-Bridge-Token": secret}
+            if accounts.enabled():
+                headers["X-Workspace"] = accounts.user_id()
             if correlation_id:
                 headers["X-Correlation-ID"] = correlation_id
             failure: dict | None = None
@@ -492,9 +502,10 @@ def perform_ingest(request: IngestRequest) -> dict:
 @router.get("/sources/status")
 def sources_status():
     flags = _configured()
+    config = accounts.aws_config() if accounts.enabled() else None
     return {"synthetic": {"configured": flags["synthetic"], "provider": "SynthoSec"},
-            "real": {"configured": flags["real"], "bucket": os.getenv("AWS_CLOUDTRAIL_BUCKET", "") if flags["real"] else None,
-                     "prefix": os.getenv("AWS_CLOUDTRAIL_PREFIX", "").strip("/") if flags["real"] else None},
+            "real": {"configured": flags["real"], "bucket": (config["bucket"] if config else os.getenv("AWS_CLOUDTRAIL_BUCKET", "")) if flags["real"] else None,
+                     "prefix": (config["prefix"] if config else os.getenv("AWS_CLOUDTRAIL_PREFIX", "").strip("/")) if flags["real"] else None},
             "guardian": {"configured": flags["guardian"]}}
 
 
@@ -549,6 +560,8 @@ def dataset_download(dataset_id: str, format: ExportFormat = "jsonl"):
 
 @router.post("/datasets/{dataset_id}/publish")
 def publish(dataset_id: str):
+    if accounts.enabled():
+        raise HTTPException(409, "Workspace S3 publishing is not enabled; download or use the personal connector")
     if os.getenv("ALLOW_S3_PUBLISH", "").lower() != "true" or not os.getenv("AWS_EXPORT_BUCKET"):
         raise HTTPException(409, "S3 publication is disabled")
     import boto3
@@ -624,7 +637,10 @@ def _guardian_endpoints() -> tuple[dict[str, str], dict[str, str]]:
                "real_aws": os.getenv("GUARDIAN_REAL_URL", "").rstrip("/")}
     if not all(servers.values()):
         raise HTTPException(503, "CloudGuardian source bridge is not configured")
-    return servers, {"X-Bridge-Token": secret}
+    headers = {"X-Bridge-Token": secret}
+    if accounts.enabled():
+        headers["X-Workspace"] = accounts.user_id()
+    return servers, headers
 
 
 def _catalogue_ids(conn) -> tuple[dict[str, set[str]], int]:
@@ -819,11 +835,17 @@ def _job_snapshot() -> dict:
 
 @router.get("/ingestion/status")
 def ingestion_status():
+    if accounts.enabled():
+        from .workspace_jobs import snapshot
+        return snapshot(accounts.user_id())
     return _job_snapshot()
 
 
 @router.post("/ingestion/control")
 def ingestion_control(request: JobControl):
+    if accounts.enabled():
+        from .workspace_jobs import control
+        return control(accounts.user_id(), request, perform_ingest, _configured, IngestRequest)
     global JOB_THREAD
     action = request.action
     if action == "start":

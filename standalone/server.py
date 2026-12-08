@@ -8,6 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from typing import Literal
 from .core import generate, classify
+from . import accounts
 from .exporting import ExportFormat, render, validate_origin
 
 app = FastAPI(title="CloudLoom")
@@ -22,8 +23,9 @@ class _ClosingConnection(sqlite3.Connection):
 
 
 def connect():
-    db.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(db, timeout=30, factory=_ClosingConnection)
+    target = accounts.db_path(db)
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    conn = sqlite3.connect(target, timeout=30, factory=_ClosingConnection)
     conn.execute("CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, dataset TEXT, status TEXT, reason TEXT, payload TEXT)")
     conn.execute("CREATE TABLE IF NOT EXISTS datasets (dataset_id TEXT PRIMARY KEY, mode TEXT, created_at TEXT, requested INTEGER, accepted INTEGER, details TEXT)")
     conn.execute("CREATE TABLE IF NOT EXISTS s3_checkpoints (object_key TEXT, etag TEXT, PRIMARY KEY (object_key, etag))")
@@ -35,8 +37,12 @@ class GenerateRequest(BaseModel):
 
 @app.get("/health")
 def health():
-    with connect() as conn:
-        conn.execute("SELECT 1")
+    if accounts.enabled():
+        with accounts.registry() as conn:
+            conn.execute("SELECT 1")
+    else:
+        with connect() as conn:
+            conn.execute("SELECT 1")
     return {"status": "ok"}
 
 @app.post("/api/generate")
@@ -89,8 +95,23 @@ def export(format: ExportFormat = "jsonl", origin: str | None = None):
     name = f"cloudloom-{origin.replace('_', '-')}" if origin else "cloudloom-all-sources"
     return render(((json.loads(p), st, r) for p, st, r in rows), format, name)
 
-from .unified import router as unified_router
+from .unified import router as unified_router, perform_ingest, IngestRequest
+
+@app.on_event("startup")
+def start_personal_scheduler():
+    if accounts.enabled():
+        from .workspace_jobs import start_worker
+        start_worker(perform_ingest, IngestRequest)
+
+@app.on_event("shutdown")
+def stop_personal_scheduler():
+    from .workspace_jobs import stop_worker
+    stop_worker()
+
 app.include_router(unified_router)
+accounts.install(app)
+from .connector_api import router as connector_router
+app.include_router(connector_router)
 
 # Serve Frontend SPA
 dist_dir = Path(__file__).parent / "dist"
