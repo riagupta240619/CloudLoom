@@ -135,3 +135,18 @@ Do not scale the service or use multiple Uvicorn workers. Jobs that were
 running before shutdown resume on startup; stopped/paused jobs remain so.
 A lease protects each claimed cycle, but exact-once ingestion is not
 guaranteed after interruption. The account tests use a mocked SMTP transport.
+
+
+## Docker smoke test (disposable local instance)
+
+With the personal Compose stack started and healthy, run
+`python scripts/personal_smoke.py`. The script creates two disposable test
+accounts and synthetic log data, verifies account isolation, manifest hashes,
+Wazuh staging and token revocation, and checks per-workspace OpenSearch
+reconciliation. It does not use AWS or a live Wazuh manager. Use a fresh
+test installation; accounts and events remain afterwards.
+
+The optional GitHub Actions workflow **Personal Docker smoke test** is
+manually dispatchable when available from the default branch. It uses a
+disposable runner, builds the actual Docker images and removes its temporary
+volumes on completion. It is separate from the fast CI tests.

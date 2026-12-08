@@ -1,0 +1,27 @@
+name: Personal Docker smoke test
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Configure disposable local stack
+        run: |
+          umask 077
+          python -c "import secrets; print('\n'.join(k+'='+secrets.token_hex(32) for k in ('SYNTHOSEC_API_KEY','BRIDGE_TOKEN','JWT_SECRET_KEY')))" > .env
+      - name: Build and start personal stack
+        run: docker compose -f compose.yaml -f compose.personal.yaml up --build -d --wait --wait-timeout 300
+      - name: Test two personal accounts
+        run: python scripts/personal_smoke.py
+      - name: Remove disposable stack
+        if: always()
+        run: docker compose -f compose.yaml -f compose.personal.yaml down -v
