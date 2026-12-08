@@ -1,0 +1,17 @@
+# Opt-in single-host personal workspace mode. Keep bound to loopback.
+# For remote use place an HTTPS reverse proxy in front and set the exact origin
+# and secure cookies; do not expose the legacy unauthenticated mode.
+services:
+  cloudloom:
+    environment:
+      CLOUDLOOM_MULTIUSER: "true"
+      CLOUDLOOM_PUBLIC_ORIGIN: ${CLOUDLOOM_PUBLIC_ORIGIN:-http://localhost:8080}
+      CLOUDLOOM_SECURE_COOKIE: ${CLOUDLOOM_SECURE_COOKIE:-false}
+      ENABLE_REAL_AWS: "false"
+      ALLOW_S3_PUBLISH: "false"
+  guardian-synthetic:
+    environment:
+      CLOUDLOOM_MULTIUSER: "true"
+  guardian-real:
+    environment:
+      CLOUDLOOM_MULTIUSER: "true"
