@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { PersonalAWS } from './PersonalWorkspace';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Cloud, CheckCircle2, AlertCircle, Play, Database, ShieldCheck, RefreshCw } from 'lucide-react';
 import { api } from '../api/client';
@@ -62,6 +63,7 @@ export const CloudSources: React.FC = () => {
         <button onClick={() => refetch()} className="text-xs flex items-center gap-1 text-blue-600"><RefreshCw className="w-4 h-4"/>Refresh</button>
       </div>
 
+      <PersonalAWS onChange={()=>{void refetch();}}/>
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
         {[
           {name: 'SynthoSec', active: sources?.synthetic.configured, info: 'AWS / Azure / GCP scenario generation'},
@@ -121,7 +123,7 @@ export const CloudSources: React.FC = () => {
                 s3://{sources.real.bucket}/{sources.real.prefix}/
               </p>
             ) : (
-              <p className="text-xs text-amber-700">Configure ENABLE_REAL_AWS, AWS_CLOUDTRAIL_BUCKET, AWS_CLOUDTRAIL_PREFIX and AWS identity in .env before using real logs.</p>
+              <p className="text-xs text-amber-700">Connect your AWS account above in personal mode, or configure the local AWS environment in single-user mode.</p>
             )}
             <label className="text-xs block text-slate-600 dark:text-slate-300">S3 objects per run (1–25)
               <input type="number" min={1} max={25} value={maxObjects} onChange={e => setMaxObjects(Number(e.target.value))} className="block mt-2 w-36 p-2 rounded border dark:bg-slate-900 dark:text-white"/>
