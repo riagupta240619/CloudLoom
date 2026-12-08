@@ -83,6 +83,75 @@ class WorkspaceTests(unittest.TestCase):
             self.assertFalse(self.a.get("/api/sources/status").json()["real"]["configured"])
         self.assertNotEqual(self.a.get("/api/account/aws").json()["external_id"],self.b.get("/api/account/aws").json()["external_id"])
 
+    def test_staged_ack_is_scoped_and_idempotent(self):
+        self.seed(self.a)
+        self.seed(self.b,"cl-other")
+        token=self.a.post("/api/account/wazuh",headers=self.headers,json={"origin":"real_aws"}).json()["token"]
+        headers={"Authorization":"Bearer "+token}
+        client=TestClient(app)
+        manifest=client.get("/api/connector/datasets/cl-same/manifest",headers=headers).json()
+        ack={"sha256":manifest["sha256"]}
+        self.assertEqual(client.post("/api/connector/datasets/cl-other/staged",headers=headers,json=ack).status_code,404)
+        self.assertEqual(client.post("/api/connector/datasets/cl-same/staged",headers=headers,json={"sha256":"0"*64}).status_code,409)
+        for _ in range(2):
+            r=client.post("/api/connector/datasets/cl-same/staged",headers=headers,json=ack)
+            self.assertEqual(r.status_code,200,r.text)
+            self.assertFalse(r.json()["manager_receipt_verified"])
+        self.assertEqual(self.a.get("/api/account/wazuh").json()[0]["staged_events"],1)
+        self.assertEqual(self.b.get("/api/account/wazuh").json(),[])
+        self.a.delete("/api/account/wazuh/real_aws",headers=self.headers)
+        self.assertEqual(client.post("/api/connector/datasets/cl-same/staged",headers=headers,json=ack).status_code,401)
+
+    def test_persistent_scheduler_runs_only_in_selected_workspace(self):
+        from standalone import workspace_jobs
+        from standalone.unified import JobControl,IngestRequest
+        import time
+        a=accounts.lookup_session(self.a.cookies.get(accounts.COOKIE))["id"]
+        b=accounts.lookup_session(self.b.cookies.get(accounts.COOKIE))["id"]
+        config=lambda:{"guardian":True,"synthetic":True,"real":False}
+        runs=[]
+        def ingest(body):
+            runs.append((accounts.user_id(),body.mode))
+            return {"count":5}
+        state=workspace_jobs.control(a,JobControl(action="start",mode="synthetic",count=5),ingest,config,IngestRequest)
+        self.assertEqual(state["state"],"running")
+        self.assertEqual(workspace_jobs.snapshot(b)["state"],"stopped")
+        now=int(time.time())+1
+        self.assertTrue(workspace_jobs.run_once(ingest,IngestRequest,now=now))
+        self.assertEqual(runs,[(a,"synthetic")])
+        self.assertEqual(workspace_jobs.snapshot(a)["runs"],1)
+        self.assertFalse(workspace_jobs.run_once(ingest,IngestRequest,now=now))
+        workspace_jobs.control(a,JobControl(action="pause"),ingest,config,IngestRequest)
+        self.assertFalse(workspace_jobs.run_once(ingest,IngestRequest,now=now+1000))
+        workspace_jobs.control(a,JobControl(action="resume"),ingest,config,IngestRequest)
+        self.assertTrue(workspace_jobs.run_once(ingest,IngestRequest,now=now+1000))
+        workspace_jobs.control(a,JobControl(action="stop"),ingest,config,IngestRequest)
+        self.assertEqual(workspace_jobs.snapshot(a)["state"],"stopped")
+        self.assertEqual(workspace_jobs.snapshot(a)["runs"],2)
+
+    def test_email_verification_and_recovery(self):
+        client=TestClient(app)
+        email="verify@example.com"
+        old="long-test-password"
+        new="replacement-password"
+        with patch.dict(os.environ,{"CLOUDLOOM_REQUIRE_VERIFIED_EMAIL":"true","CLOUDLOOM_SMTP_HOST":"mock","CLOUDLOOM_SMTP_FROM":"test@example.com"}),patch("standalone.account_email.send_code") as send:
+            r=client.post("/api/account/register",headers=self.headers,json={"email":email,"password":old})
+            self.assertTrue(r.json()["verification_required"])
+            code=send.call_args.args[1]
+            self.assertEqual(client.post("/api/account/login",headers=self.headers,json={"email":email,"password":old}).status_code,403)
+            self.assertEqual(client.post("/api/account/email/verify",headers=self.headers,json={"email":email,"code":code}).status_code,200)
+            self.assertEqual(client.post("/api/account/email/verify",headers=self.headers,json={"email":email,"code":code}).status_code,400)
+            self.assertEqual(client.post("/api/account/login",headers=self.headers,json={"email":email,"password":old}).status_code,200)
+            self.assertTrue(client.get("/api/account/me").json()["email_verified"])
+            client.post("/api/account/email/request/reset",headers=self.headers,json={"email":email})
+            reset=send.call_args.args[1]
+            payload={"email":email,"code":reset,"password":new}
+            self.assertEqual(client.post("/api/account/email/reset",headers=self.headers,json=payload).status_code,200)
+            self.assertEqual(client.get("/api/account/me").status_code,401)
+            self.assertEqual(client.post("/api/account/email/reset",headers=self.headers,json=payload).status_code,400)
+            self.assertEqual(client.post("/api/account/login",headers=self.headers,json={"email":email,"password":old}).status_code,401)
+            self.assertEqual(client.post("/api/account/login",headers=self.headers,json={"email":email,"password":new}).status_code,200)
+
     def test_logout_revokes_session(self):
         self.a.post("/api/account/logout",headers=self.headers)
         self.assertEqual(self.a.get("/api/me").status_code,401)

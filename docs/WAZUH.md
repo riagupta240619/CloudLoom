@@ -100,3 +100,10 @@ Revoke or rotate the token from CloudLoom Integrations at any time.
 No manager passwords or public Wazuh manager ports are needed.
 This is one-way delivery; manager receipt and alert generation require
 live validation in Wazuh.
+
+
+The personal connector now sends a checksum-bound staging acknowledgement
+after writing or verifying an existing immutable file. The Integrations
+page shows staged dataset and event counts for each token's origin.
+A duplicate acknowledgement does not increment counts. These are historical
+staging receipts, not manager-confirmed delivery or Wazuh alert counts.

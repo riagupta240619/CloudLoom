@@ -45,8 +45,10 @@ No AWS account is required for synthetic mode. Do not commit credentials.
   OpenSearch and SynthoSec services are not externally exposed.
 - Per-workspace AWS configuration using short-lived AssumeRole credentials
   and a unique external ID. No global AWS connection fallback in personal mode.
-- Per-workspace in-process scheduled ingestion (maximum 20 active jobs;
-  global ingestion lock serializes processing). Jobs stop on restart.
+- Per-workspace persistent scheduled ingestion (maximum 20 active jobs;
+  one scheduler worker and global ingestion lock). Running schedules resume
+  after restart; pause/stop before shutting down if you do not want resumption.
+  A crashed cycle may be retried; event deduplication remains in ingestion.
 - User-specific Wazuh pull tokens, separate tokens for real and synthetic
   telemetry, rotation and revocation, paginated dataset listing and
   origin-filtered download/manifest API. The receiving connector is
@@ -87,8 +89,8 @@ use a trusted private network, HTTPS reverse proxy, exact public origin,
 secure cookies, rate limits, retention and monitoring. The base Compose API
 without the personal overlay is unauthenticated and must remain loopback-only.
 
-Remaining production work: email verification, password recovery, OAuth,
-persistent job queue, quotas and account deletion, database migrations and
+Remaining production work: OAuth, distributed job queue/multi-replica support,
+quotas and full account deletion, database migrations and
 backup/restore, independent storage/retention policies, security review of
 upstream generator persistence and all upstream rule state, OpenSearch
 security and index-level access controls, deployment hardening, Wazuh
@@ -103,3 +105,33 @@ correlation and reconciliation at the pinned upstream submodule revision;
 the per-user correlation-engine cache is bounded and evicted state is lost.
 Review user registration abuse, DoS limits and secure credential handling
 before any public exposure.
+
+
+## Account email (optional)
+
+Set the following operator-only environment variables in the ignored local
+.env or deployment secret store. Never commit a populated .env. The SMTP
+server must support STARTTLS and an authorized sender.
+
+```dotenv
+CLOUDLOOM_REQUIRE_VERIFIED_EMAIL=true
+CLOUDLOOM_SMTP_HOST=
+CLOUDLOOM_SMTP_PORT=587
+CLOUDLOOM_SMTP_FROM=
+CLOUDLOOM_SMTP_USER=
+CLOUDLOOM_SMTP_PASSWORD=
+```
+
+Fill in the actual values and recreate the personal Compose service. Users
+receive a one-time verification or recovery code by email; codes expire
+after 15 minutes and are stored as hashes. Password recovery revokes all
+existing sessions. Without an SMTP configuration email flows are disabled.
+If verification is enabled on an existing installation, existing accounts
+must verify their email before access resumes. Do not turn verification on
+without testing email delivery first.
+
+The persistent scheduler supports **one** CloudLoom process/replica only.
+Do not scale the service or use multiple Uvicorn workers. Jobs that were
+running before shutdown resume on startup; stopped/paused jobs remain so.
+A lease protects each claimed cycle, but exact-once ingestion is not
+guaranteed after interruption. The account tests use a mocked SMTP transport.

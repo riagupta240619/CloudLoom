@@ -141,7 +141,7 @@ export const CloudSources: React.FC = () => {
       <div className="bg-white dark:bg-[#121927] border border-slate-200 dark:border-slate-800 rounded-lg p-5 space-y-3">
         <div className="flex flex-wrap justify-between gap-3 items-center">
           <div><h2 className="text-sm font-semibold text-slate-900 dark:text-white">Scheduled / Continuous Polling</h2>
-            <p className="text-xs mt-1 text-slate-500">Optional. Each cycle uses the source selection above. Background polling stops on server restart.</p></div>
+            <p className="text-xs mt-1 text-slate-500">Optional. Each cycle uses the source selection above. Personal-mode schedules resume on server restart; legacy local schedules do not.</p></div>
           <span className="text-xs font-semibold text-blue-600">Status: {job?.state ?? 'unknown'}</span>
         </div>
         <div className="flex flex-wrap items-end gap-3">

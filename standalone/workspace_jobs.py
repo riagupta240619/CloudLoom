@@ -43,11 +43,13 @@ def snapshot(owner):
 
 
 def _claim(now):
+    from .account_email import required
     with registry() as conn:
         conn.execute("BEGIN IMMEDIATE")
         row=conn.execute("""SELECT j.* FROM jobs j JOIN users u ON u.id=j.owner
             WHERE j.state='running' AND j.due<=? AND j.lease_until<=?
-            ORDER BY j.due LIMIT 1""",(now,now)).fetchone()
+            AND (?=0 OR EXISTS (SELECT 1 FROM verified_email v WHERE v.owner=j.owner))
+            ORDER BY j.due LIMIT 1""",(now,now,int(required()))).fetchone()
         if not row:
             return None
         claim=secrets.token_hex(16)
