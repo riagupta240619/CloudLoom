@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { PersonalWazuh } from './PersonalWorkspace';
+import React, { useEffect, useState } from 'react';
+import { PersonalWazuh, accountRequest } from './PersonalWorkspace';
 import { Network, CheckCircle2, AlertCircle, ArrowUpRight, Download, Lock } from 'lucide-react';
 import { IntegrationItem } from '../types';
 import { StatusBadge } from '../components/common/StatusBadge';
@@ -40,6 +40,8 @@ const INTEGRATIONS: IntegrationItem[] = [
 
 export const Integrations: React.FC = () => {
   const [testResult, setTestResult] = useState<string | null>(null);
+  const [localMode, setLocalMode] = useState(false);
+  useEffect(() => { accountRequest<{multiuser:boolean}>('/api/account/mode').then(r => setLocalMode(!r.multiuser)).catch(() => setLocalMode(false)); }, []);
 
   const testDirectExport = async () => {
     try {
@@ -81,7 +83,7 @@ export const Integrations: React.FC = () => {
       <PersonalWazuh/>
       {/* Integrations Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {INTEGRATIONS.map((item) => (
+        {INTEGRATIONS.filter(item => item.id !== 'int-wazuh' || localMode).map((item) => (
           <div
             key={item.id}
             className="p-5 rounded-lg border border-slate-200 dark:border-[#223049] bg-white dark:bg-[#121927] shadow-subtle flex flex-col justify-between space-y-4 hover:border-slate-300 dark:hover:border-slate-700 transition-colors"
