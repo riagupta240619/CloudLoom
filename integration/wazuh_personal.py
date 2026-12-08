@@ -24,8 +24,13 @@ def server_url(value):
 
 def pull(base, token, spool):
     opener=build_opener(ProxyHandler({}),NoRedirect())
-    def get(path):
-        req=Request(base+path,headers={"Authorization":"Bearer "+token,"Accept":"application/json"})
+    def get(path,body=None):
+        headers={"Authorization":"Bearer "+token,"Accept":"application/json"}
+        data=None
+        if body is not None:
+            headers["Content-Type"]="application/json"
+            data=json.dumps(body).encode()
+        req=Request(base+path,headers=headers,data=data)
         with opener.open(req,timeout=30) as res:
             data=res.read(MAX_BYTES+1)
         if len(data)>MAX_BYTES:
@@ -53,6 +58,7 @@ def pull(base, token, spool):
                 raise ValueError("Unexpected log origin")
             if grouped[origin] and publish_once(spool/origin,ident,grouped[origin]):
                 published+=1
+            get(path+"/staged",{"sha256":manifest["sha256"]})
             after=cursor
     return published
 

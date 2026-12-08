@@ -44,6 +44,7 @@ def registry():
         CREATE TABLE IF NOT EXISTS aws (owner TEXT PRIMARY KEY, role TEXT NOT NULL, region TEXT NOT NULL, bucket TEXT NOT NULL, prefix TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS connectors (digest TEXT PRIMARY KEY, owner TEXT NOT NULL, origin TEXT NOT NULL, created INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS attempts (key TEXT PRIMARY KEY, since INTEGER NOT NULL, n INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS staged_deliveries (owner TEXT NOT NULL, origin TEXT NOT NULL, dataset TEXT NOT NULL, sha256 TEXT NOT NULL, count INTEGER NOT NULL, staged_at INTEGER NOT NULL, PRIMARY KEY(owner,origin,dataset));
         CREATE TABLE IF NOT EXISTS verified_email (owner TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS email_codes (digest TEXT PRIMARY KEY, owner TEXT NOT NULL, purpose TEXT NOT NULL, expires INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS jobs (owner TEXT PRIMARY KEY, state TEXT NOT NULL, payload TEXT NOT NULL, interval INTEGER NOT NULL, due INTEGER NOT NULL, runs INTEGER NOT NULL, lease_until INTEGER NOT NULL, claim TEXT NOT NULL, last_run INTEGER, last_result TEXT, last_error TEXT);
@@ -203,12 +204,21 @@ class AwsConnection(BaseModel):
 
 def aws_client(config):
     import boto3
+    import json
     from botocore.config import Config
     options = Config(connect_timeout=5, read_timeout=20, retries={"max_attempts":2})
     # The host identity must be operator-controlled. Never use a user's keys.
     try:
         sts = boto3.client("sts",region_name=config["region"],config=options)
-        assumed = sts.assume_role(RoleArn=config["role"], RoleSessionName="cloudloom-read",ExternalId=config["external_id"],DurationSeconds=900)
+        account=config["role"].split(":")[4]
+        bucket=config["bucket"]
+        prefix=config["prefix"].strip("/")
+        policy={"Version":"2012-10-17","Statement":[
+            {"Effect":"Allow","Action":"s3:ListBucket","Resource":"arn:aws:s3:::"+bucket,"Condition":{"StringLike":{"s3:prefix":[prefix,prefix+"/*"]}}},
+            {"Effect":"Allow","Action":"s3:GetObject","Resource":"arn:aws:s3:::"+bucket+"/"+prefix+"/*"},
+            {"Effect":"Allow","Action":"kms:Decrypt","Resource":"arn:aws:kms:"+config["region"]+":"+account+":key/*","Condition":{"StringEquals":{"kms:ViaService":"s3."+config["region"]+".amazonaws.com"}}}
+        ]}
+        assumed = sts.assume_role(RoleArn=config["role"], RoleSessionName="cloudloom-read",ExternalId=config["external_id"],DurationSeconds=900,Policy=json.dumps(policy,separators=(",",":")))
         cred = assumed["Credentials"]
         return boto3.client("s3",region_name=config["region"],config=options,aws_access_key_id=cred["AccessKeyId"],aws_secret_access_key=cred["SecretAccessKey"],aws_session_token=cred["SessionToken"])
     except Exception:
@@ -263,7 +273,7 @@ def create_connector(body: ConnectorRequest):
 @router.get("/wazuh")
 def connectors():
     with registry() as conn:
-        return [dict(row) for row in conn.execute("SELECT origin,created FROM connectors WHERE owner=?", (user_id(),))]
+        return [dict(row) for row in conn.execute("SELECT c.origin,c.created,(SELECT COUNT(*) FROM staged_deliveries d WHERE d.owner=c.owner AND d.origin=c.origin) AS staged_datasets,(SELECT COALESCE(SUM(d.count),0) FROM staged_deliveries d WHERE d.owner=c.owner AND d.origin=c.origin) AS staged_events,(SELECT MAX(d.staged_at) FROM staged_deliveries d WHERE d.owner=c.owner AND d.origin=c.origin) AS last_staged FROM connectors c WHERE c.owner=?", (user_id(),))]
 
 
 @router.delete("/wazuh/{origin}")
@@ -291,7 +301,8 @@ def install(app):
         path = request.url.path
         if not (path.startswith("/api/") or path == "/api"):
             return await call_next(request)
-        if request.method not in ("GET","HEAD","OPTIONS"):
+        connector_write = path.startswith("/api/connector/datasets/") and path.endswith("/staged") and request.method == "POST"
+        if request.method not in ("GET","HEAD","OPTIONS") and not connector_write:
             expected = os.getenv("CLOUDLOOM_PUBLIC_ORIGIN", "http://localhost:8080").rstrip("/")
             if request.headers.get("origin") != expected:
                 return JSONResponse({"detail":"Invalid request origin"},403)
@@ -301,7 +312,7 @@ def install(app):
             return result
         if path.startswith("/api/connector/"):
             identity = connector_identity(request)
-            if not identity or request.method != "GET":
+            if not identity or (request.method != "GET" and not connector_write):
                 return JSONResponse({"detail":"Unauthorized connector"},401)
             owner = identity["owner"]
             request.state.connector_origin = identity["origin"]

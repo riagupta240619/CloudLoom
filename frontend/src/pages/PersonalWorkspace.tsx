@@ -95,7 +95,7 @@ export const PersonalAWS:React.FC<{onChange:()=>void}> = ({onChange})=>{
 export const PersonalWazuh:React.FC=()=>{
   const [active,setActive]=useState(false);
   const [origin,setOrigin]=useState('real_aws');
-  const [tokens,setTokens]=useState<{origin:string;created:number}[]>([]);
+  const [tokens,setTokens]=useState<{origin:string;created:number;staged_datasets:number;staged_events:number;last_staged:number|null}[]>([]);
   const [token,setToken]=useState('');
   const [msg,setMsg]=useState('');
   const [busy,setBusy]=useState(false);
@@ -108,7 +108,8 @@ export const PersonalWazuh:React.FC=()=>{
     <label className="block text-sm">Log origin<select className={cls} value={origin} onChange={e=>{setOrigin(e.target.value);setToken('')}}><option value="real_aws">Real AWS</option><option value="synthetic">Synthetic — dedicated test environment only</option></select></label>
     <button className={button} disabled={busy} onClick={async()=>{setBusy(true);setToken('');setMsg('');try{const r=await accountRequest<{token:string}>('/api/account/wazuh','POST',{origin});setToken(r.token);await refresh();}catch(e){setMsg(String(e))}finally{setBusy(false)}}}>Create / rotate connector token</button>
     {token&&<div className="space-y-2"><p className="text-sm font-semibold">Copy this token now. It will not be displayed again.</p><code className="block break-all select-all">{token}</code><button className="text-blue-600 text-sm" onClick={()=>setToken('')}>Hide token</button></div>}
-    {tokens.map(t=><div key={t.origin} className="flex justify-between text-sm"><span>{t.origin} · token active (receipt not verified)</span><button disabled={busy} className="text-red-600" onClick={async()=>{try{await accountRequest('/api/account/wazuh/'+t.origin,'DELETE');setToken('');await refresh();}catch(e){setMsg(String(e))}}}>Revoke</button></div>)}
+    {tokens.map(t=><div key={t.origin} className="flex justify-between text-sm"><span>{t.origin} · {t.staged_datasets} datasets / {t.staged_events} events staged (manager receipt not verified)</span><button disabled={busy} className="text-red-600" onClick={async()=>{try{await accountRequest('/api/account/wazuh/'+t.origin,'DELETE');setToken('');await refresh();}catch(e){setMsg(String(e))}}}>Revoke</button></div>)}
+    <button className="text-sm text-blue-600 underline" onClick={()=>{refresh().catch(e=>setMsg(String(e)))}}>Refresh delivery status</button>
     <code className="block break-all text-xs">python integration/wazuh_personal.py --url {window.location.origin} --spool ./wazuh-spool --interval 60</code>
     <p className="text-xs">Set the connector token in the CLOUDLOOM_CONNECTOR_TOKEN environment variable; keep it private. Use a dedicated spool directory for each account and origin.</p>
     {msg&&<p role="status" className="text-sm">{msg}</p>}
