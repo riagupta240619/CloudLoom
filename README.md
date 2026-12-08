@@ -16,6 +16,24 @@ For the detailed design (data contracts, ID scheme, failure handling, reconcilia
 
 ---
 
+## Personal workspaces (beta, opt-in)
+
+Use personal mode to register individual accounts and connect each user's
+own AWS role and Wazuh agent. It isolates workspace catalogues and exposes
+an authenticated, origin-scoped Wazuh pull API. This branch is for private
+evaluation, not unrestricted public deployment.
+
+```powershell
+git submodule update --init --recursive
+powershell -ExecutionPolicy Bypass -File .\scripts\setup.ps1
+docker compose -f compose.yaml -f compose.personal.yaml up --build -d
+```
+
+Open http://localhost:8080. For per-user AWS role assumption, add the
+`compose.aws.yaml` overlay with the trusted operator AWS profile mounted.
+Read [personal workspace setup and release gates](docs/MULTI_TENANCY.md)
+and [Wazuh connector setup](docs/WAZUH.md).
+
 ## Bring your own AWS account — XDR developer quick start
 
 CloudLoom is XDR-agnostic. Each authorized developer or team can run an independent installation using their own AWS account, credentials, CloudTrail bucket and export destination. No maintainer AWS account or shared credentials are required. Synthetic-only operation requires no AWS account.
