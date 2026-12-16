@@ -29,7 +29,7 @@ if (!(Test-Path -LiteralPath $envFile)) {
         "CLOUDLOOM_REQUIRE_VERIFIED_EMAIL=false"
     )
     $stream = [System.IO.File]::Open($envFile, [System.IO.FileMode]::CreateNew)
-    $writer = New-Object System.IO.StreamWriter($stream, [System.Text.UTF8Encoding]::new($false))
+    $writer = [System.IO.StreamWriter]::new($stream, [System.Text.UTF8Encoding]::new($false))
     try { foreach ($line in $lines) { $writer.WriteLine($line) } }
     finally { $writer.Dispose() }
     Write-Host "Created ignored local .env.tunnel. Secrets were not printed."
@@ -111,7 +111,10 @@ for ($attempt = 0; $attempt -lt 24; $attempt++) {
     if ($urls.Count -gt 0) { $url = $urls[$urls.Count - 1].Value; break }
     Start-Sleep -Seconds 5
 }
-if (!$url) { throw "No tunnel URL yet. Check -Action Status; if the connector failed, stop and retry." }
+if (!$url) {
+    & docker @composeArgs stop cloudflared
+    throw "No tunnel URL obtained. The connector was stopped. Check -Action Status and retry."
+}
 # Wait for the public health endpoint and confirm direct API access is blocked.
 if (!(Get-Command curl.exe -ErrorAction SilentlyContinue)) {
     & docker @composeArgs stop cloudflared
