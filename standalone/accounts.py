@@ -211,7 +211,7 @@ def logout(request: Request,response: Response):
 
 
 def aws_config():
-    if not enabled():
+    if not enabled() or os.getenv("CLOUDLOOM_SYNTHETIC_ONLY", "").lower() == "true":
         return None
     with registry() as conn:
         row = conn.execute("SELECT aws.*,users.external_id FROM aws JOIN users ON users.id=aws.owner WHERE owner=?", (user_id(),)).fetchone()
@@ -226,6 +226,8 @@ class AwsConnection(BaseModel):
 
 
 def aws_client(config):
+    if os.getenv("CLOUDLOOM_SYNTHETIC_ONLY", "").lower() == "true":
+        raise HTTPException(403, "Real AWS access is disabled in this temporary synthetic-only pilot")
     import boto3
     import json
     from botocore.config import Config
