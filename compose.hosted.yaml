@@ -7,7 +7,7 @@ services:
       CLOUDLOOM_SECURE_COOKIE: "true"
       CLOUDLOOM_EDGE_TOKEN: ${CLOUDLOOM_EDGE_TOKEN:?Generate an edge token}
       CLOUDLOOM_INVITE_CODE: ${CLOUDLOOM_INVITE_CODE:?Generate a registration invitation}
-      AWS_EC2_METADATA_DISABLED: "true"
+      AWS_EC2_METADATA_DISABLED: ${AWS_EC2_METADATA_DISABLED:-true}
     restart: unless-stopped
   caddy:
     image: caddy:2-alpine
