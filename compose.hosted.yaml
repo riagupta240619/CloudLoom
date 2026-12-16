@@ -1,0 +1,29 @@
+# Single-host invite-only pilot. Apply AFTER compose.personal.yaml.
+services:
+  cloudloom:
+    environment:
+      CLOUDLOOM_HOSTED_PILOT: "true"
+      CLOUDLOOM_PUBLIC_ORIGIN: ${CLOUDLOOM_PUBLIC_ORIGIN:?Set your exact HTTPS Vercel origin}
+      CLOUDLOOM_SECURE_COOKIE: "true"
+      CLOUDLOOM_EDGE_TOKEN: ${CLOUDLOOM_EDGE_TOKEN:?Generate an edge token}
+      CLOUDLOOM_INVITE_CODE: ${CLOUDLOOM_INVITE_CODE:?Generate a registration invitation}
+      AWS_EC2_METADATA_DISABLED: "true"
+    restart: unless-stopped
+  caddy:
+    image: caddy:2-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      CLOUDLOOM_BACKEND_HOST: ${CLOUDLOOM_BACKEND_HOST:?Set backend DNS hostname}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      cloudloom:
+        condition: service_healthy
+    restart: unless-stopped
+volumes:
+  caddy-data:
+  caddy-config:
