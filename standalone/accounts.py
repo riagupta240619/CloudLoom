@@ -28,6 +28,25 @@ def enabled():
     return os.getenv("CLOUDLOOM_MULTIUSER", "").lower() == "true"
 
 
+def hosted_pilot():
+    return os.getenv("CLOUDLOOM_HOSTED_PILOT", "").lower() == "true"
+
+
+def invite_required():
+    return bool(os.getenv("CLOUDLOOM_INVITE_CODE", ""))
+
+
+def validate_hosted_pilot():
+    if not hosted_pilot():
+        return
+    origin = os.getenv("CLOUDLOOM_PUBLIC_ORIGIN", "")
+    if (not enabled() or os.getenv("CLOUDLOOM_SECURE_COOKIE", "").lower() != "true"
+            or not re.fullmatch(r"https://[A-Za-z0-9.-]+", origin)
+            or len(os.getenv("CLOUDLOOM_EDGE_TOKEN", "")) < 32
+            or len(os.getenv("CLOUDLOOM_INVITE_CODE", "")) < 32):
+        raise RuntimeError("Hosted pilot requires personal mode, HTTPS origin, secure cookies, an edge token and a registration invite")
+
+
 def root():
     return Path(os.getenv("CLOUDLOOM_DB", "output/cloudloom.db")).parent / "workspaces"
 
@@ -108,6 +127,7 @@ def issue_session(response, owner):
 class Credentials(BaseModel):
     email: str = Field(min_length=3, max_length=254)
     password: str = Field(min_length=12, max_length=128)
+    invite_code: str | None = Field(default=None, max_length=256)
 
 
 def email_address(value):
@@ -125,7 +145,7 @@ def require_enabled():
 @router.get("/mode")
 def mode():
     from . import account_email
-    return {"multiuser": enabled(),"email_available":account_email.available(),"verification_required":account_email.required()}
+    return {"multiuser": enabled(),"email_available":account_email.available(),"verification_required":account_email.required(),"invite_required":invite_required()}
 
 
 @router.post("/register")
@@ -135,6 +155,9 @@ def register(body: Credentials, request: Request, response: Response):
     if account_email.required() and not account_email.available():
         raise HTTPException(503,"Required account email is not configured")
     rate_limit("register:" + (request.client.host if request.client else "unknown"))
+    invitation = os.getenv("CLOUDLOOM_INVITE_CODE", "")
+    if invitation and not hmac.compare_digest((body.invite_code or "").encode(), invitation.encode()):
+        raise HTTPException(403, "A valid registration invitation is required")
     email = email_address(body.email)
     owner = uuid.uuid4().hex
     hashed = password_hash(body.password)
@@ -292,8 +315,15 @@ def connector_identity(request):
 
 
 def install(app):
+    validate_hosted_pilot()
     @app.middleware("http")
     async def account_boundary(request, call_next):
+        path = request.url.path
+        if hosted_pilot() and (path == "/api" or path.startswith("/api/")):
+            expected = os.getenv("CLOUDLOOM_EDGE_TOKEN", "")
+            supplied = request.headers.get("x-cloudloom-edge-token", "")
+            if not expected or not hmac.compare_digest(supplied.encode(), expected.encode()):
+                return JSONResponse({"detail":"Gateway authentication required"}, 403, headers={"Cache-Control":"no-store"})
         if not enabled():
             if request.url.path.startswith("/api/account") and request.url.path != "/api/account/mode" or request.url.path.startswith("/api/connector/"):
                 return JSONResponse({"detail":"Personal workspaces are disabled"},409)
