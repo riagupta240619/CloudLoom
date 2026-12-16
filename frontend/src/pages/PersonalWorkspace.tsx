@@ -17,6 +17,8 @@ export const AccountGate: React.FC<{children:React.ReactNode}> = ({children}) =>
   const [email,setEmail] = useState('');
   const [password,setPassword] = useState('');
   const [register,setRegister] = useState(false);
+  const [inviteRequired,setInviteRequired] = useState(false);
+  const [inviteCode,setInviteCode] = useState('');
   const [mailAvailable,setMailAvailable] = useState(false);
   const [emailMode,setEmailMode] = useState<'verify'|'reset'|null>(null);
   const [code,setCode] = useState('');
@@ -24,8 +26,8 @@ export const AccountGate: React.FC<{children:React.ReactNode}> = ({children}) =>
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState('');
   useEffect(()=>{
-    accountRequest<{multiuser:boolean;email_available:boolean}>('/api/account/mode').then(async r=>{
-      setMailAvailable(r.email_available);
+    accountRequest<{multiuser:boolean;email_available:boolean;invite_required?:boolean}>('/api/account/mode').then(async r=>{
+      setMailAvailable(r.email_available);setInviteRequired(Boolean(r.invite_required));
       if (!r.multiuser) {setMode('local');return;}
       try {setUser(await accountRequest<Identity>('/api/account/me'));} catch {}
       setMode('personal');
@@ -43,7 +45,7 @@ export const AccountGate: React.FC<{children:React.ReactNode}> = ({children}) =>
       e.preventDefault();setBusy(true);setError('');
       try {
         if(emailMode){await accountRequest('/api/account/email/'+emailMode,'POST',{email,code,...(emailMode==='reset'?{password}:{})});setEmailMode(null);setRegister(false);setPassword('');setCode('');setNotice('Completed. Sign in with your account.');}
-        else {const result=await accountRequest<{verification_required?:boolean}>('/api/account/'+(register?'register':'login'),'POST',{email,password});if(result.verification_required){setEmailMode('verify');setPassword('');setNotice('Check your email for a one-time code.');}else window.location.assign('/');}
+        else {const result=await accountRequest<{verification_required?:boolean}>('/api/account/'+(register?'register':'login'),'POST',{email,password,...(register&&inviteRequired?{invite_code:inviteCode}:{})});if(result.verification_required){setEmailMode('verify');setPassword('');setNotice('Check your email for a one-time code.');}else window.location.assign('/');}
       }
       catch(e){setError(e instanceof Error?e.message:'Sign in failed');}
       finally{setBusy(false);}
@@ -53,6 +55,7 @@ export const AccountGate: React.FC<{children:React.ReactNode}> = ({children}) =>
       <label className="block text-sm">Email<input className={cls} type="email" required maxLength={254} value={email} onChange={e=>setEmail(e.target.value)}/></label>
       {emailMode&&<label className="block text-sm">One-time code<input className={cls} value={code} onChange={e=>setCode(e.target.value)} required autoComplete="one-time-code"/></label>}
       {emailMode!=='verify'&&<label className="block text-sm">Password (at least 12 characters)<input className={cls} type="password" required minLength={12} maxLength={128} autoComplete={register||emailMode==='reset'?'new-password':'current-password'} value={password} onChange={e=>setPassword(e.target.value)}/></label>}
+      {!emailMode&&register&&inviteRequired&&<label className="block text-sm">Registration invitation<input className={cls} type="password" required maxLength={256} value={inviteCode} onChange={e=>setInviteCode(e.target.value)} autoComplete="off"/></label>}
       {notice&&<p role="status" className="text-sm text-blue-600">{notice}</p>}
       {error&&<p role="alert" className="text-red-600 text-sm">{error}</p>}
       <button className={button+' w-full'} disabled={busy}>{emailMode?'Submit code':register?'Create workspace':'Sign in'}</button>
