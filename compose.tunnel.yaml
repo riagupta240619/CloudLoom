@@ -1,0 +1,31 @@
+# Isolated, invite-only synthetic demonstration via a temporary Quick Tunnel.
+# Use AFTER compose.yaml and compose.personal.yaml; do not use compose.hosted.yaml.
+services:
+  cloudloom:
+    ports: !reset []
+    environment:
+      CLOUDLOOM_HOSTED_PILOT: "true"
+      CLOUDLOOM_PUBLIC_ORIGIN: ${CLOUDLOOM_PUBLIC_ORIGIN:?Set the exact HTTPS Vercel preview origin}
+      CLOUDLOOM_SECURE_COOKIE: "true"
+      CLOUDLOOM_EDGE_TOKEN: ${CLOUDLOOM_EDGE_TOKEN:?Run scripts/start_tunnel.ps1 first}
+      CLOUDLOOM_INVITE_CODE: ${CLOUDLOOM_INVITE_CODE:?Run scripts/start_tunnel.ps1 first}
+      CLOUDLOOM_SYNTHETIC_ONLY: "true"
+      ENABLE_REAL_AWS: "false"
+      ALLOW_S3_PUBLISH: "false"
+      AWS_EC2_METADATA_DISABLED: "true"
+  tunnel-gateway:
+    image: caddy:2-alpine
+    volumes:
+      - ./deploy/Caddyfile.tunnel:/etc/caddy/Caddyfile:ro
+    depends_on:
+      cloudloom:
+        condition: service_healthy
+    restart: unless-stopped
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    command: ["tunnel", "--no-autoupdate", "--url", "http://tunnel-gateway:8080"]
+    depends_on:
+      tunnel-gateway:
+        condition: service_started
+    # A Quick Tunnel URL changes after a restart; never silently restart it.
+    restart: "no"
