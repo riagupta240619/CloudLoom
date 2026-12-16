@@ -204,7 +204,7 @@ class ExportTests(_Base):
         super().setUp()
         with patch.object(unified, "_fetch_synthetic",
                           return_value=[_event("s1", "=HYPERLINK(\"x\")"), _event("s2")]), \
-                patch.object(unified, "_read_real", return_value=([_event("r1", "ConsoleLogin")], [], [])), \
+                patch.object(unified, "_read_real", return_value=([_event("r1", "ConsoleLogin")], [], [], False)), \
                 patch.object(unified, "_analyze",
                              return_value=[_ok("review", "synthetic:INC-1", 70), _ok(), _ok()]):
             self.dataset = self.client.post("/api/ingest", json={"mode": "both", "count": 5}).json()["dataset_id"]
@@ -315,3 +315,4 @@ class SchedulerTests(_Base):
 
 if __name__ == "__main__":
     unittest.main()
+

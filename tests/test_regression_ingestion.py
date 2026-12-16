@@ -107,7 +107,7 @@ class RegressionIngestionTests(unittest.TestCase):
         with patch.dict(os.environ, env), patch.object(
             unified, "_fetch_synthetic", return_value=synth
         ), patch.object(
-            unified, "_read_real", return_value=(real, [("AWSLogs/c1.json.gz", "etag1")], [])
+            unified, "_read_real", return_value=(real, [("AWSLogs/c1.json.gz", "etag1")], [], False)
         ), patch("standalone.unified.httpx.Client", return_value=mock_client):
             res = self.client.post("/api/ingest", json={"mode": "both", "count": 5, "max_objects": 5})
 
@@ -216,3 +216,4 @@ class RegressionIngestionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

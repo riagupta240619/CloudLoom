@@ -162,7 +162,7 @@ export const CloudSources: React.FC = () => {
           Mode: {job.mode} · every {job.interval_seconds}s · cycles completed: {job.runs ?? 0}
           {job.next_run && job.state === 'running' ? ` · next cycle ≈ ${new Date(job.next_run).toLocaleTimeString()}` : ''}
         </p>}
-        {job?.last_run && <p className="text-xs text-slate-500">Last cycle: {new Date(job.last_run).toLocaleString()}, records stored: {job.last_result?.count ?? 0}, duplicates skipped: {job.last_result?.duplicates ?? 0}{job.last_result?.message ? ` (${job.last_result.message})` : ''}</p>}
+        {job?.last_run && <p className="text-xs text-slate-500">Last cycle: {new Date(job.last_run).toLocaleString()}, records stored: {job.last_result?.count ?? 0}, duplicates skipped: {job.last_result?.duplicates ?? 0}{job.last_result?.batch_limit_reached ? ' · Batch limit reached; more records pending' : ''}{job.last_result?.message ? ` (${job.last_result.message})` : ''}</p>}
         {job?.last_error && <p className="text-xs text-rose-600">Last cycle error: {job.last_error}</p>}
       </div>
 
@@ -171,7 +171,7 @@ export const CloudSources: React.FC = () => {
         {(result.failed_count ?? 0) > 0 || result.errors.length > 0 ? (
           <div className="flex items-center gap-2 text-amber-600 font-semibold"><AlertCircle className="w-4 h-4"/>Ingestion completed with partial errors</div>
         ) : (
-          <div className="flex items-center gap-2 text-emerald-600 font-semibold"><CheckCircle2 className="w-4 h-4"/>Ingestion request completed</div>
+          <div className="flex items-center gap-2 text-emerald-600 font-semibold"><CheckCircle2 className="w-4 h-4"/>{result.batch_limit_reached ? 'Batch completed — more logs pending' : 'Ingestion request completed'}</div>
         )}
         <p className="text-slate-600 dark:text-slate-300">
           {result.count} new records stored; {result.duplicates} duplicates skipped
@@ -180,6 +180,9 @@ export const CloudSources: React.FC = () => {
           {' '}Synthetic received: {result.synthetic_received ?? 0}; real received: {result.real_received ?? 0}.
         </p>
         {result.dataset_id && <a className="text-blue-600 text-xs underline" href={api.datasetDownload(result.dataset_id)}>Download dataset JSONL</a>}
+        {result.batch_limit_reached && <p className="text-xs text-sky-700 dark:text-sky-300">
+          The configured batch limit was reached. Remaining records have not been discarded; run another real ingestion or let scheduled polling continue.
+        </p>}
         {result.errors.map((e, idx) => <p key={`${idx}-${e}`} className="text-xs text-amber-600">{e}</p>)}
         {result.message && <p className="text-xs text-slate-500">{result.message}</p>}
       </div>}
@@ -190,3 +193,4 @@ export const CloudSources: React.FC = () => {
     </div>
   );
 };
+

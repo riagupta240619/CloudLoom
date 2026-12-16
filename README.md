@@ -281,7 +281,7 @@ Example `POST /api/ingest` response:
 ## 6. Duplicate prevention and data guarantees
 
 - **Catalogue key** `origin:eventID`, so the same native event ID can exist once per source and never twice.
-- **S3 checkpoints** `(object key, ETag)`; objects are only checkpointed after every real event in them succeeded, so failures are retried.
+- **S3 checkpoints** `(object key, ETag)`; objects are only checkpointed after every real event in them succeeded, so failures are retried. Real collection is bounded to 500 records per cycle and the selected S3 object limit. Reaching a batch limit sets `batch_limit_reached: true` (not an error); manual or scheduled runs continue the remaining work. A single larger object is resumed across cycles using stored event IDs.
 - **One ingestion at a time**: manual and scheduled runs share a lock; an overlapping run returns `409`.
 - **OpenSearch IDs** are namespaced (`synthetic:<id>`, `real_aws:<id>`), so writes are idempotent upserts.
 - **Consistency**: if CloudGuardian stored an event but a later step failed (for example the incident write), CloudLoom still catalogues it and reports `persisted_with_warnings`. A failed analysis chunk no longer discards verdicts for chunks that were already stored. `/api/reconciliation` proves both stores match, per source.
@@ -315,6 +315,7 @@ Invoke-RestMethod http://localhost:8080/api/reconciliation   # expect consistent
 | `docker compose up` fails with *Run scripts/setup.ps1 first* | `.env` is missing secrets. Run `scripts\setup.ps1` |
 | Cloud Sources shows *AWS CloudTrail S3 — Not configured* | `ENABLE_REAL_AWS` must be `true` and both `AWS_CLOUDTRAIL_BUCKET` and `AWS_CLOUDTRAIL_PREFIX` set; start with `-f compose.aws.yaml` |
 | Real ingestion returns `502` `service=aws_s3` | Expired SSO session (`aws sso login`), wrong `AWS_REGION`, or missing `s3:ListBucket`/`s3:GetObject`/`kms:Decrypt` |
+| *Batch completed — more logs pending* | Normal batch boundary, not an ingestion failure; run another real ingestion or let scheduled polling continue |
 | *No new CloudTrail records found* | Every object under the prefix is already checkpointed, or CloudTrail has not delivered yet (often 5–15 min) |
 | `409 Another ingestion job is running` | A manual or scheduled run is in progress; retry when it finishes |
 | `502` `service=synthosec` | SynthoSec not ready or `SYNTHOSEC_API_KEY` mismatch: `docker compose logs synthosec` |
@@ -335,3 +336,4 @@ Useful logs: `docker compose logs --tail=200 cloudloom guardian-synthetic guardi
 - The local UI/API has no user authentication; it is bound to loopback only.
 - Wazuh rule compatibility must be validated by the receiving team ([docs/WAZUH.md](docs/WAZUH.md)).
 - Upstream submodules keep their own licences/attribution; check them before redistribution.
+

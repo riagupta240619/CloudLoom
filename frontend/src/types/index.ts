@@ -110,6 +110,7 @@ export type IngestResponse = {
   synthetic_received?: number;
   real_received?: number;
   persisted_with_warnings?: number;
+  batch_limit_reached?: boolean;
 };
 export type DatasetRecord = {
   dataset_id: string;
@@ -153,3 +154,4 @@ export type ReconciliationReport = {
   sources: Record<'synthetic' | 'real_aws', ReconciliationSource>;
 };
 export type RecoveryResult = {recovered: number; unrecoverable: number; unrecoverable_sample: string[]; datasets: string[]; after: ReconciliationReport};
+
