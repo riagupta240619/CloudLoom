@@ -49,6 +49,14 @@ class HostedPilotTests(unittest.TestCase):
         self.assertTrue(response.json()["invite_required"])
         self.assertEqual(response.headers["cache-control"], "no-store")
 
+    def test_temporary_tunnel_disables_aws(self):
+        from fastapi import HTTPException
+        with patch.dict(os.environ, {"CLOUDLOOM_SYNTHETIC_ONLY": "true"}):
+            self.assertIsNone(accounts.aws_config())
+            with self.assertRaises(HTTPException) as caught:
+                accounts.aws_client({})
+            self.assertEqual(caught.exception.status_code, 403)
+
     def test_origin_invite_and_cookie(self):
         endpoint = "/api/account/register"
         self.assertEqual(self.client.post(endpoint, headers={**self.headers, "Origin": "https://elsewhere.invalid"}, json=self.body).status_code, 403)
