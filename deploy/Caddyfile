@@ -1,0 +1,17 @@
+{$CLOUDLOOM_BACKEND_HOST} {
+    header {
+        Strict-Transport-Security "max-age=31536000"
+        X-Content-Type-Options "nosniff"
+        Cache-Control "no-store"
+    }
+    @backend path /api /api/* /health
+    handle @backend {
+        request_body {
+            max_size 1MB
+        }
+        reverse_proxy cloudloom:8080
+    }
+    handle {
+        respond "Not Found" 404
+    }
+}
