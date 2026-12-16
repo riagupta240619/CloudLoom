@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { PersonalWazuh, accountRequest } from './PersonalWorkspace';
 import { Network, CheckCircle2, AlertCircle, ArrowUpRight, Download, Lock } from 'lucide-react';
 import { IntegrationItem } from '../types';
 import { StatusBadge } from '../components/common/StatusBadge';
@@ -17,9 +18,9 @@ const INTEGRATIONS: IntegrationItem[] = [
     id: 'int-wazuh',
     name: 'Wazuh SIEM Connector',
     category: 'SIEM/XDR',
-    status: 'planned',
-    description: 'Forward synthetic telemetry to Wazuh manager over Syslog or Filebeat agent for compliance and alerting rules.',
-    docsUrl: 'https://documentation.wazuh.com',
+    status: 'ready',
+    description: 'Local pull connector for your own enrolled Wazuh agent. Verified dataset files are separated by log origin. This installation is not multi-user.',
+    docsUrl: 'https://github.com/riagupta240619/CloudLoom/blob/feat/personal-workspaces-wazuh/docs/WAZUH.md',
   },
   {
     id: 'int-kafka',
@@ -39,6 +40,8 @@ const INTEGRATIONS: IntegrationItem[] = [
 
 export const Integrations: React.FC = () => {
   const [testResult, setTestResult] = useState<string | null>(null);
+  const [localMode, setLocalMode] = useState(false);
+  useEffect(() => { accountRequest<{multiuser:boolean}>('/api/account/mode').then(r => setLocalMode(!r.multiuser)).catch(() => setLocalMode(false)); }, []);
 
   const testDirectExport = async () => {
     try {
@@ -77,9 +80,10 @@ export const Integrations: React.FC = () => {
         </div>
       )}
 
+      <PersonalWazuh/>
       {/* Integrations Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {INTEGRATIONS.map((item) => (
+        {INTEGRATIONS.filter(item => item.id !== 'int-wazuh' || localMode).map((item) => (
           <div
             key={item.id}
             className="p-5 rounded-lg border border-slate-200 dark:border-[#223049] bg-white dark:bg-[#121927] shadow-subtle flex flex-col justify-between space-y-4 hover:border-slate-300 dark:hover:border-slate-700 transition-colors"
@@ -90,7 +94,7 @@ export const Integrations: React.FC = () => {
                   <h3 className="text-sm font-semibold text-slate-900 dark:text-white">{item.name}</h3>
                   <span className="text-[10px] uppercase font-semibold text-slate-400">{item.category}</span>
                 </div>
-                <StatusBadge status={item.status === 'ready' ? 'connected' : 'planned'} label={item.status === 'ready' ? 'Active' : 'Roadmap'} />
+                <StatusBadge status={item.status === 'ready' ? 'connected' : 'planned'} label={item.id === 'int-wazuh' ? 'Local connector' : item.status === 'ready' ? 'Active' : 'Roadmap'} />
               </div>
 
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-2 leading-relaxed">
@@ -99,7 +103,14 @@ export const Integrations: React.FC = () => {
             </div>
 
             <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
-              {item.status === 'ready' ? (
+              {item.id === 'int-wazuh' ? (
+                <div className="space-y-2 text-xs text-slate-600 dark:text-slate-400">
+                  <p>Run the connector on the CloudLoom host with your own enrolled Wazuh agent.</p>
+                  <code className="block break-all">python integration/wazuh_pull.py --spool ./wazuh-spool --origin real_aws --interval 60</code>
+                  <a href={item.docsUrl} target="_blank" rel="noopener noreferrer" className="font-semibold text-portal-azure">Connection setup guide</a>
+                  <p>Connection and delivery status are not verified by this page.</p>
+                </div>
+              ) : item.status === 'ready' ? (
                 <div className="flex items-center gap-2">
                   <a
                     href={api.getExportUrl()}

@@ -4,3 +4,11 @@ __pycache__/
 *.pyc
 output/
 .pytest_cache/
+
+# Local credentials, telemetry and connector spools
+.env.*
+!.env.example
+wazuh-spool/
+*.db
+*.db-wal
+*.db-shm

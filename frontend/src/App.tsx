@@ -1,4 +1,5 @@
 import React from 'react';
+import { AccountGate } from './pages/PersonalWorkspace';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AppShell } from './components/layout/AppShell';
 import { Overview } from './pages/Overview';
@@ -17,7 +18,7 @@ import { Settings } from './pages/Settings';
 
 export const App: React.FC = () => {
   return (
-    <BrowserRouter>
+    <AccountGate><BrowserRouter>
       <Routes>
         <Route element={<AppShell />}>
           <Route path="/" element={<Overview />} />
@@ -36,6 +37,6 @@ export const App: React.FC = () => {
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
       </Routes>
-    </BrowserRouter>
+    </BrowserRouter></AccountGate>
   );
 };

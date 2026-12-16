@@ -5,6 +5,8 @@ import logging
 import os
 import re
 import secrets
+import threading
+from collections import OrderedDict
 import uuid
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
@@ -37,6 +39,44 @@ class AnalyzeBatch(BaseModel):
 
 class DocumentRequest(BaseModel):
     ids: list[str] = Field(min_length=1, max_length=500)
+
+
+_tenant_lock = threading.RLock()
+_engines = OrderedDict()
+
+def _workspace(value: str) -> str:
+    multi = os.getenv("CLOUDLOOM_MULTIUSER", "").lower() == "true"
+    if multi and not re.fullmatch(r"[a-f0-9]{32}", value):
+        raise HTTPException(401, "Workspace required")
+    if not multi and value:
+        raise HTTPException(400, "Workspace mode disabled")
+    return value
+
+def _prefix(owner: str) -> str:
+    return (owner + ":" if owner else "") + SOURCE + ":"
+
+def _process(raw, owner):
+    if not owner:
+        return incident_pipeline.process_event(raw)
+    # Upstream IncidentPipeline uses its module-level correlation engine.
+    # Serialize the replacement and restore it even on failure.
+    import importlib
+    module = importlib.import_module("app.pipeline.incident_pipeline")
+    from app.correlation.correlation_engine import CorrelationEngine
+    with _tenant_lock:
+        engine = _engines.get(owner)
+        if engine is None:
+            engine = CorrelationEngine()
+            _engines[owner] = engine
+        _engines.move_to_end(owner)
+        while len(_engines) > 32:
+            _engines.popitem(last=False)
+        previous = module.correlation_engine
+        module.correlation_engine = engine
+        try:
+            return incident_pipeline.process_event(raw)
+        finally:
+            module.correlation_engine = previous
 
 
 def _authorize(token: str) -> None:
@@ -136,14 +176,16 @@ def _iso_timestamp(value: Any, fallback: str | None = None) -> str:
     return fallback or datetime.now(timezone.utc).isoformat()
 
 
-def _normalize_output_for_storage(output: dict[str, Any], raw: dict[str, Any]) -> dict[str, Any]:
+def _normalize_output_for_storage(output: dict[str, Any], raw: dict[str, Any], owner: str = "") -> dict[str, Any]:
     """Ensure IDs are namespaced by source and all OpenSearch date fields are ISO-8601."""
     doc = dict(output)
     source_id = str(doc.get("event_id") or raw.get("eventID") or uuid.uuid4().hex)
-    doc["event_id"] = f"{SOURCE}:{source_id}"
+    doc["event_id"] = _prefix(owner) + source_id
     if doc.get("incident_id"):
-        doc["incident_id"] = f"{SOURCE}:{doc['incident_id']}"
+        doc["incident_id"] = _prefix(owner) + str(doc["incident_id"])
     doc["cloudloom_origin"] = SOURCE
+    if owner:
+        doc["cloudloom_workspace"] = owner
     doc["cloudloom_dataset_id"] = raw.get("metadata", {}).get("dataset_id")
 
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -196,9 +238,11 @@ def analyze(
     body: AnalyzeBatch,
     x_bridge_token: str = Header(default=""),
     x_correlation_id: str = Header(default=""),
+    x_workspace: str = Header(default=""),
 ):
     correlation_id = x_correlation_id or uuid.uuid4().hex[:12]
     _authorize(x_bridge_token)
+    owner = _workspace(x_workspace if isinstance(x_workspace, str) else "")
     if not search_client.ping():
         raise HTTPException(
             503,
@@ -224,9 +268,9 @@ def analyze(
         doc: dict[str, Any] | None = None
         event_persisted = False
         try:
-            output = incident_pipeline.process_event(raw)
+            output = _process(raw, owner)
             stage = "output_normalization"
-            doc = _normalize_output_for_storage(output, raw)
+            doc = _normalize_output_for_storage(output, raw, owner)
 
             stage = "event_persistence"
             fallback = _persist(event_repository.save_event, doc, "events", doc["event_id"])
@@ -245,7 +289,7 @@ def analyze(
             processed_count += 1
             results.append({
                 "ok": True,
-                "event_id": doc["event_id"],
+                "event_id": doc["event_id"].removeprefix(owner + ":") if owner else doc["event_id"],
                 "status": "review" if is_incident else "informational",
                 "reason": doc.get("xdr_assessment")
                 or ("CloudGuardian security incident" if is_incident else "CloudGuardian routine event"),
@@ -315,14 +359,15 @@ def analyze(
 
 
 @app.get("/inventory")
-def inventory(x_bridge_token: str = Header(default="")):
+def inventory(x_bridge_token: str = Header(default=""), x_workspace: str = Header(default="")):
     """List every OpenSearch event ID owned by this source (read-only)."""
     _authorize(x_bridge_token)
+    owner = _workspace(x_workspace if isinstance(x_workspace, str) else "")
     ids: list[str] = []
     body: dict[str, Any] = {
         "size": 1000,
         "_source": False,
-        "query": {"prefix": {"event_id": f"{SOURCE}:"}},
+        "query": {"prefix": {"event_id": _prefix(owner)}},
         "sort": [{"event_id": "asc"}],
     }
     try:
@@ -332,7 +377,7 @@ def inventory(x_bridge_token: str = Header(default="")):
             hits = search_client.search(index="events", body=body)["hits"]["hits"]
             if not hits:
                 break
-            ids.extend(hit["_id"] for hit in hits)
+            ids.extend(hit["_id"].removeprefix(owner + ":") if owner else hit["_id"] for hit in hits)
             body["search_after"] = hits[-1]["sort"]
     except Exception as exc:
         logger.exception("CloudGuardian inventory failed source=%s", SOURCE)
@@ -341,14 +386,20 @@ def inventory(x_bridge_token: str = Header(default="")):
 
 
 @app.post("/documents")
-def documents(body: DocumentRequest, x_bridge_token: str = Header(default="")):
+def documents(body: DocumentRequest, x_bridge_token: str = Header(default=""), x_workspace: str = Header(default="")):
     """Return stored CloudGuardian event documents for this source (read-only)."""
     _authorize(x_bridge_token)
+    owner = _workspace(x_workspace if isinstance(x_workspace, str) else "")
     if any(not ident.startswith(f"{SOURCE}:") for ident in body.ids):
         raise HTTPException(400, "Cross-source document access is not allowed")
     try:
-        response = search_client.mget(index="events", body={"ids": body.ids})
+        response = search_client.mget(index="events", body={"ids": [owner + ":" + ident if owner else ident for ident in body.ids]})
     except Exception as exc:
         logger.exception("CloudGuardian document lookup failed source=%s", SOURCE)
         raise HTTPException(503, f"OpenSearch lookup failed: {_sanitize_error(exc)}") from exc
-    return {"documents": [d["_source"] for d in response.get("docs", []) if d.get("found")]}
+    found = [dict(d["_source"]) for d in response.get("docs", []) if d.get("found")]
+    if owner:
+        found = [d for d in found if d.get("cloudloom_workspace") == owner and str(d.get("event_id", "")).startswith(_prefix(owner))]
+        for doc in found:
+            doc["event_id"] = doc["event_id"].removeprefix(owner + ":")
+    return {"documents": found}

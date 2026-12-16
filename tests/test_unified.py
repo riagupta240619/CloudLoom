@@ -1,10 +1,12 @@
 import gzip
 import hashlib
+import io
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from fastapi.testclient import TestClient
 
 from standalone import server, unified
@@ -51,7 +53,7 @@ class UnifiedPipelineTests(unittest.TestCase):
     def test_real_and_combined_paths(self):
         other = dict(self.fake, eventID="real-event-1")
         with patch.object(unified, "_fetch_synthetic", return_value=[self.fake]), patch.object(
-                unified, "_read_real", return_value=([other], [("AWSLogs/one.json.gz", "etag1")], [])):
+                unified, "_read_real", return_value=([other], [("AWSLogs/one.json.gz", "etag1")], [], False)):
             res = self.client.post("/api/ingest", json={"mode": "both"})
         self.assertEqual(res.status_code, 200, res.text)
         self.assertEqual(res.json()["count"], 2)
@@ -78,7 +80,7 @@ class UnifiedPipelineTests(unittest.TestCase):
 
     def test_same_native_id_can_exist_in_real_and_synthetic_sources(self):
         with patch.object(unified, "_fetch_synthetic", return_value=[self.fake]), patch.object(
-                unified, "_read_real", return_value=([dict(self.fake)], [("AWSLogs/mixed.json.gz", "etag3")], [])):
+                unified, "_read_real", return_value=([dict(self.fake)], [("AWSLogs/mixed.json.gz", "etag3")], [], False)):
             response = self.client.post("/api/ingest", json={"mode": "both"})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["count"], 2)
@@ -103,6 +105,107 @@ class UnifiedPipelineTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             unified._decode_cloudtrail(payload, "audit.json.gz")
 
+    def _mock_s3(self, counts):
+        """Return a fake S3 client with deterministic CloudTrail objects."""
+        objects = {
+            f"AWSLogs/file-{i}.json.gz": gzip.compress(json.dumps({"Records": [
+                dict(self.fake, eventID=f"real-{i}-{j}") for j in range(count)
+            ]}).encode())
+            for i, count in enumerate(counts)
+        }
+        s3 = MagicMock()
+        s3.get_paginator.return_value.paginate.return_value = [{"Contents": [
+            {"Key": key, "ETag": f"etag-{i}", "Size": len(blob)}
+            for i, (key, blob) in enumerate(objects.items())
+        ]}]
+        s3.get_object.side_effect = lambda Bucket, Key, **kw: {"Body": io.BytesIO(objects[Key])}
+        return s3
+
+    def _real_env(self):
+        return patch.dict(os.environ, {
+            "CLOUDLOOM_MULTIUSER": "false", "AWS_CLOUDTRAIL_BUCKET": "test-bucket",
+            "AWS_CLOUDTRAIL_PREFIX": "AWSLogs", "ENABLE_REAL_AWS": "true",
+        })
+
+    def _real_ingest(self, max_objects=10):
+        response = self.client.post("/api/ingest", json={"mode": "real", "max_objects": max_objects})
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    def test_event_limit_is_not_an_error_and_defers_next_object(self):
+        s3 = self._mock_s3([455, 60])
+        with self._real_env(), patch("boto3.client", return_value=s3):
+            first = self._real_ingest()
+            self.assertEqual(first["count"], 455)
+            self.assertEqual(first["errors"], [])
+            self.assertTrue(first["batch_limit_reached"])
+            with server.connect() as conn:
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM s3_checkpoints").fetchone()[0], 1)
+            second = self._real_ingest()
+            self.assertEqual(second["count"], 60)
+            self.assertFalse(second["batch_limit_reached"])
+            self.assertEqual(second["errors"], [])
+            third = self._real_ingest()
+            self.assertEqual(third["count"], 0)
+            self.assertFalse(third["batch_limit_reached"])
+        self.assertEqual(self.client.get("/api/stats").json()["real"], 515)
+
+    def test_single_oversized_object_resumes_without_premature_checkpoint(self):
+        s3 = self._mock_s3([625, 10])
+        with self._real_env(), patch("boto3.client", return_value=s3):
+            first = self._real_ingest()
+            self.assertEqual(first["count"], 500)
+            self.assertTrue(first["batch_limit_reached"])
+            self.assertEqual(first["errors"], [])
+            with server.connect() as conn:
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM s3_checkpoints").fetchone()[0], 0)
+            second = self._real_ingest()
+            self.assertEqual(second["count"], 135)
+            self.assertFalse(second["batch_limit_reached"])
+            self.assertEqual(second["errors"], [])
+            with server.connect() as conn:
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM s3_checkpoints").fetchone()[0], 2)
+            self.assertEqual(self._real_ingest()["count"], 0)
+        self.assertEqual(self.client.get("/api/stats").json()["real"], 635)
+
+    def test_object_limit_is_also_a_normal_batch_boundary(self):
+        with self._real_env(), patch("boto3.client", return_value=self._mock_s3([2, 3])):
+            first = self._real_ingest(max_objects=1)
+            self.assertTrue(first["batch_limit_reached"])
+            self.assertEqual(first["errors"], [])
+            self.assertEqual(first["count"], 2)
+            second = self._real_ingest(max_objects=1)
+            self.assertFalse(second["batch_limit_reached"])
+            self.assertEqual(second["count"], 3)
+
+    def test_empty_cloudtrail_object_is_checkpointed(self):
+        with self._real_env(), patch("boto3.client", return_value=self._mock_s3([0])):
+            self.assertEqual(self._real_ingest()["count"], 0)
+            with server.connect() as conn:
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM s3_checkpoints").fetchone()[0], 1)
+
+    def test_invalid_real_verdict_does_not_checkpoint_object(self):
+        s3 = self._mock_s3([2])
+        with self._real_env(), patch("boto3.client", return_value=s3), patch.object(
+            unified, "_analyze", return_value=[{"status": "informational"}, {"status": "invalid"}]
+        ):
+            first = self._real_ingest()
+            self.assertEqual(first["count"], 1)
+            self.assertEqual(first["failed_count"], 1)
+            with server.connect() as conn:
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM s3_checkpoints").fetchone()[0], 0)
+
+    def test_aws_profile_failure_returns_structured_http_502(self):
+        from botocore.exceptions import ProfileNotFound
+        with self._real_env(), patch("boto3.client", side_effect=ProfileNotFound(profile="cloudloom")):
+            response = self.client.post("/api/ingest", json={"mode": "real"})
+        self.assertEqual(response.status_code, 502, response.text)
+        detail = response.json()["detail"]
+        self.assertEqual(detail["service"], "aws_s3")
+        self.assertEqual(detail["stage"], "aws_client_initialization")
+        self.assertEqual(detail["exception_type"], "ProfileNotFound")
+        self.assertTrue(detail["correlation_id"])
+
     def test_missing_real_configuration_is_blocked(self):
         with patch.object(unified, "_configured", return_value={
             "synthetic": True, "real": False, "guardian": True}):
@@ -112,3 +215,4 @@ class UnifiedPipelineTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
