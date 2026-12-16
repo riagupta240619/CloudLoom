@@ -1,0 +1,43 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "vite",
+  "installCommand": "npm ci",
+  "buildCommand": "npm run build",
+  "outputDirectory": "dist",
+  "routes": [
+    {
+      "src": "/api/(.*)",
+      "dest": "${CLOUDLOOM_BACKEND_URL}/api/$1",
+      "env": [
+        "CLOUDLOOM_BACKEND_URL"
+      ],
+      "transforms": [
+        {
+          "type": "request.headers",
+          "op": "set",
+          "target": {
+            "key": "x-cloudloom-edge-token"
+          },
+          "args": "$CLOUDLOOM_EDGE_TOKEN",
+          "env": [
+            "CLOUDLOOM_EDGE_TOKEN"
+          ]
+        }
+      ]
+    },
+    {
+      "src": "/health",
+      "dest": "${CLOUDLOOM_BACKEND_URL}/health",
+      "env": [
+        "CLOUDLOOM_BACKEND_URL"
+      ]
+    },
+    {
+      "handle": "filesystem"
+    },
+    {
+      "src": "/(.*)",
+      "dest": "/index.html"
+    }
+  ]
+}
